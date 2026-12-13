@@ -19,10 +19,6 @@ iris app.dev \                            # annotated walkthrough step
   --point '#run-analysis' 'Run analysis'
 ```
 
-`iris --full bridger.to` →
-
-![Full-page capture of bridger.to, taken by iris](.github/demo.png)
-
 ## Install
 
 ```
@@ -39,6 +35,29 @@ The crates.io package is named `iris-screenshot`; the installed command is `iris
 
 The only runtime dependency is an installed Chrome-family browser (Chrome, Chromium, Edge, or Brave).
 Building from source requires Rust 1.88 or newer.
+
+## Screenshots
+
+Iris captured its own [homepage](site/index.html) at desktop and iPhone sizes. Click either image to see the full resolution.
+
+<p align="center">
+  <a href=".github/iris-desktop.png"><img src=".github/iris-desktop.png" width="76%" alt="Iris homepage on desktop, with the ASCII eye and install command"></a>
+  <a href=".github/iris-mobile.png"><img src=".github/iris-mobile.png" width="22%" alt="Iris homepage on iPhone, with the heading split over two lines"></a>
+</p>
+
+Run these from the repository root to recreate the pair.
+
+```sh
+iris "file://$PWD/site/index.html" -o iris-desktop.png
+iris "file://$PWD/site/index.html" --size iphone -o iris-mobile.png
+```
+
+<details>
+<summary>Full-page example · <code>iris --full bridger.to</code></summary>
+
+![Full-page capture of bridger.to, taken by Iris](.github/demo.png)
+
+</details>
 
 ## Give your coding agent eyes
 
