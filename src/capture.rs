@@ -489,6 +489,7 @@ struct ClipRect {
 
 pub struct Session {
     browser: Browser,
+    primary_window: tokio::sync::Mutex<()>,
     handler: JoinHandle<()>,
     // Declared after Browser so fallback field-drop cleanup happens after
     // Chromiumoxide has stopped its child process.
@@ -547,6 +548,9 @@ impl Session {
             .user_data_dir(profile_dir.path());
         if headed {
             config = config.with_head();
+        } else {
+            // The pipeline sets the requested metrics before navigation.
+            config = config.viewport(None);
         }
         if let Some(path) = chrome.or_else(find_chrome) {
             config = config.chrome_executable(path);
@@ -573,6 +577,7 @@ impl Session {
             .map(|v| v.user_agent.replace("HeadlessChrome", "Chrome"));
         Ok(Self {
             browser,
+            primary_window: tokio::sync::Mutex::new(()),
             handler,
             profile_dir,
             user_agent,
@@ -580,8 +585,13 @@ impl Session {
     }
 
     pub async fn capture(&self, url: &str, opts: &Opts) -> Result<CapturedImage> {
-        self.capture_target(url, opts, CreateTargetParams::new("about:blank"))
-            .await
+        // Background tabs can stop receiving animation frames. Keep the
+        // ordinary single-capture path cheap and give overlapping calls their
+        // own window instead of hiding another capture in the same window.
+        let primary = self.primary_window.try_lock();
+        let mut target = CreateTargetParams::new("about:blank");
+        target.new_window = Some(primary.is_err());
+        self.capture_target(url, opts, target).await
     }
 
     #[cfg(unix)]
@@ -601,14 +611,11 @@ impl Session {
         &self,
         url: &str,
         opts: &Opts,
-        mut target: CreateTargetParams,
+        target: CreateTargetParams,
     ) -> Result<CapturedImage> {
-        // Chrome suspends animation frames in background tabs. Independent
-        // headless windows keep concurrent captures rendering simultaneously.
-        target.new_window = Some(true);
         let page = tokio::time::timeout(opts.timeout, self.browser.new_page(target))
             .await
-            .map_err(|_| anyhow!("timed out opening a tab"))??;
+            .context("timed out opening a tab")??;
         let result = tokio::time::timeout(opts.timeout, self.pipeline(&page, url, opts))
             .await
             .map_err(|_| anyhow!("timed out after {}s", opts.timeout.as_secs()))
@@ -1999,6 +2006,15 @@ mod tests {
             png_dimensions(&full_page.data),
             (full_page.shot.width, full_page.shot.height)
         );
+
+        let lazy = url.join("lazy.html")?;
+        let loaded = session
+            .capture(
+                lazy.as_str(),
+                &page_opts(viewport, CaptureMode::FullPage, ColorScheme::System),
+            )
+            .await?;
+        assert_eq!(png_dimensions(&loaded.data), (320, 930));
 
         let phone = Viewport {
             width: 390,

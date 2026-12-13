@@ -1,0 +1,15 @@
+<!doctype html>
+<style>
+  body { margin: 0; height: 720px; scroll-behavior: smooth; }
+  #trigger { position: absolute; top: 510px; height: 20px; width: 80px; }
+</style>
+<div id="trigger"></div>
+<script>
+  // A lazy section extends the document only if visited before viewport resize.
+  new IntersectionObserver(([entry], observer) => {
+    if (entry.isIntersecting && innerHeight === 240) {
+      document.body.style.height = "930px";
+      observer.disconnect();
+    }
+  }).observe(document.querySelector("#trigger"));
+</script>

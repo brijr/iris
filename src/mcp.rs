@@ -1131,6 +1131,21 @@ output: shots/all.png
             crate::capture::absolute_output(&output)
         );
 
+        // The next capture starts in a fresh blank page with its own metrics.
+        let mut preview = request(url.as_str());
+        preview.fast = true;
+        preview.size = Some("400x300".into());
+        let next = server.capture_image(preview).await;
+        let preview_image = next
+            .content
+            .iter()
+            .find_map(ContentBlock::as_image)
+            .unwrap();
+        assert_eq!(
+            png_dimensions(&BASE64.decode(&preview_image.data)?),
+            (400, 300)
+        );
+
         let mut invalid = request(url.as_str());
         invalid.selector = Some("[".into());
         invalid.timeout_seconds = Some(3);

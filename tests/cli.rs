@@ -47,6 +47,7 @@ fn workflow_dry_run_prints_resolved_plan_without_chrome() {
         serde_json::json!({
             "url": "example.com",
             "selector": "#conditions",
+            "fast": true,
             "padding": 12,
             "color_scheme": "light",
             "session": "matteros",
@@ -62,6 +63,8 @@ fn workflow_dry_run_prints_resolved_plan_without_chrome() {
     assert!(output.status.success());
     let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(plan["mode"], "element");
+    assert_eq!(plan["fast"], true);
+    assert_eq!(plan["scale"], 1.0);
     assert_eq!(plan["selector"], "#conditions");
     assert_eq!(plan["padding"], 12);
     assert_eq!(plan["color_scheme"], "light");
@@ -148,7 +151,7 @@ fn json_batch_reports_success_and_failure_on_stdout() {
     let success = reports
         .iter()
         .find(|report| report["status"] == "ok")
-        .unwrap();
+        .unwrap_or_else(|| panic!("no successful capture: {reports:?}"));
     let failure = reports
         .iter()
         .find(|report| report["status"] == "error")
