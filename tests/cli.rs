@@ -8,6 +8,98 @@ use serde_json::Value;
 use url::Url;
 
 #[test]
+fn workflow_dry_run_prints_resolved_plan_without_chrome() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workflow.yaml");
+    let output = Command::new(env!("CARGO_BIN_EXE_iris"))
+        .args(["--workflow", fixture.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "dry run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["status"], "ok");
+    assert_eq!(plan["url"], "https://app.example.com/");
+    assert_eq!(plan["mode"], "viewport");
+    assert_eq!(plan["steps"], 1);
+    assert_eq!(plan["annotations"], 2);
+    assert_eq!(plan["masks"], 1);
+    assert_eq!(plan["color_scheme"], "system");
+    assert_eq!(plan["format"], "png");
+    assert!(
+        plan["output"]
+            .as_str()
+            .unwrap()
+            .ends_with("shots/conditions.png"),
+        "unexpected output: {}",
+        plan["output"]
+    );
+
+    // A JSON recipe with an element frame resolves the same way.
+    let temp = std::env::temp_dir().join(format!("iris-workflow-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let recipe = temp.join("element.json");
+    std::fs::write(
+        &recipe,
+        serde_json::json!({
+            "url": "example.com",
+            "selector": "#conditions",
+            "fast": true,
+            "padding": 12,
+            "color_scheme": "light",
+            "session": "matteros",
+            "output": "shots/conditions.png",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_iris"))
+        .args(["--workflow", recipe.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["mode"], "element");
+    assert_eq!(plan["fast"], true);
+    assert_eq!(plan["scale"], 1.0);
+    assert_eq!(plan["selector"], "#conditions");
+    assert_eq!(plan["padding"], 12);
+    assert_eq!(plan["color_scheme"], "light");
+    assert_eq!(plan["session"], "matteros");
+
+    // Unknown fields fail fast with the field named.
+    let bad = temp.join("bad.yaml");
+    std::fs::write(&bad, "url: example.com\nfrobnicate: 1\noutput: a.png\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_iris"))
+        .args(["--workflow", bad.to_str().unwrap(), "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("frobnicate"),
+        "unexpected stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // Capture flags conflict with recipe files; dry runs need a recipe.
+    let output = Command::new(env!("CARGO_BIN_EXE_iris"))
+        .args(["--workflow", fixture.to_str().unwrap(), "--selector", "h1"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let output = Command::new(env!("CARGO_BIN_EXE_iris"))
+        .args(["--dry-run"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
 fn json_batch_reports_success_and_failure_on_stdout() {
     let temp = std::env::temp_dir().join(format!("iris-json-batch-{}", std::process::id()));
     std::fs::create_dir_all(&temp).unwrap();
@@ -59,7 +151,7 @@ fn json_batch_reports_success_and_failure_on_stdout() {
     let success = reports
         .iter()
         .find(|report| report["status"] == "ok")
-        .unwrap();
+        .unwrap_or_else(|| panic!("no successful capture: {reports:?}"));
     let failure = reports
         .iter()
         .find(|report| report["status"] == "error")
@@ -369,4 +461,72 @@ fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
         u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
         u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
     )
+}
+
+#[cfg(unix)]
+#[test]
+fn warm_cli_isolates_captures_and_cleans_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = std::env::temp_dir().join(format!("iris-warm-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let socket = temp.join("s");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_iris"))
+        .args(["serve", "--socket"])
+        .arg(&socket)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let mode = std::fs::metadata(&socket).map(|meta| meta.permissions().mode() & 0o777);
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/session.html");
+    let url = Url::from_file_path(fixture).unwrap();
+    let capture = |selector: &str| {
+        Command::new(env!("CARGO_BIN_EXE_iris"))
+            .current_dir(&temp)
+            .arg("--socket")
+            .arg(&socket)
+            .args([
+                "--json",
+                "--fast",
+                "--selector",
+                selector,
+                "--timeout",
+                "2",
+                "-o",
+                "shot.png",
+                url.as_str(),
+            ])
+            .output()
+            .unwrap()
+    };
+    let first = capture("#always");
+    let isolated = capture("#returning");
+    let again = capture("#always");
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let status = child.wait().unwrap();
+    assert!(ready.contains("Iris ready"), "{ready}");
+    assert!(status.success());
+    assert_eq!(mode.unwrap(), 0o600);
+    assert!(!socket.exists());
+    for output in [first, again] {
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["scale"], 1.0);
+    }
+    assert_eq!(
+        png_dimensions(&std::fs::read(temp.join("shot.png")).unwrap()),
+        (200, 40)
+    );
+    assert!(!isolated.status.success());
+    assert!(
+        String::from_utf8_lossy(&isolated.stdout).contains("selector never appeared"),
+        "{isolated:?}"
+    );
+    std::fs::remove_dir_all(temp).unwrap();
 }

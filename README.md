@@ -13,6 +13,10 @@ iris -o shots/ a.com b.com c.com        # batch, captured concurrently
 cat urls.txt | iris - -o shots/         # batch from stdin (# comments ok)
 iris -o hero.jpg --wait-for 'h1' app.dev
 iris --selector 'h1' --json app.dev      # machine-readable JSON Lines
+iris app.dev \                            # annotated walkthrough step
+  --point '#conditions-tab' 'Open Conditions' \
+  --point '#search' 'Find a condition' \
+  --point '#run-analysis' 'Run analysis'
 ```
 
 `iris --full bridger.to` →
@@ -130,9 +134,14 @@ interaction scripting, or review tooling; use Iris only as the camera.
 - Serves the same capture engine to coding agents with `iris mcp`, returning pixels inline instead of making the agent locate a file
 - Retina `@2x` output by default; full pages taller than Chrome's ~16k px render limit fall back to `@1x` automatically (the report tells you which you got)
 - Image format from the `-o` extension or `--format`: `png` (default), `jpg`, `webp` (JPEG/WebP encode at quality 90)
-- One browser process, concurrent tabs; a failed URL prints `✗` and never kills the batch (exit code 1 if anything failed)
+- One browser process, concurrent headless windows; a failed URL prints `✗` and never kills the batch (exit code 1 if anything failed)
 - Batch filenames derive from the URL (`example.com-pricing.png`); collisions get `-2`, `-3` suffixes
 - `--json` writes one JSON object per completed capture to stdout, in concurrent completion order; capture failures are JSON too and still produce exit code 1
+- Annotates before capturing: repeatable `--point 'SELECTOR' 'label'` draws a numbered marker, leader label, and outline (numbering follows flag order, labels auto-place beside the target); `--highlight 'CSS'` outlines elements; `--dim` dims the rest of the page. Element clips grow to include nearby markers so annotations are never cropped. The MCP `capture` tool takes the same `annotations`, `highlight`, and `dim` fields
+- Interacts before capturing: repeatable `--click 'TARGET'` (CSS or `text=...`), `--fill 'SELECTOR' 'TEXT'`, `--hover 'CSS'`, `--press KEY`, and `--open 'CSS'` (same action as click, for menus and drawers). Order is kept within each flag; different kinds run grouped as clicks, fills, hovers, presses. The MCP `capture` tool takes an ordered `steps` array for exact mixed ordering. A missing step target fails fast with a step-indexed error (e.g. `step 1 (click): target never appeared: #missing`)
+- Redacts before capturing: repeatable `--mask 'CSS'` covers every match with ink (or `--mask-blur PX` blur, with zero treated as opaque ink); opt-in `--mask-patterns email,phone,ssn,account` also covers sensitive-data matches in text and form values. Patterns are conservative (separators and word boundaries required) and off by default. The JSON report counts redaction boxes (`masked`); the MCP `capture` tool takes `redact`, `mask_blur_px`, and `redact_patterns`
+- Repeats color output deterministically: `--color-scheme light|dark|system` (default `system`, i.e. no override) with `--light` / `--dark` shorthands. The JSON report records the effective scheme; the MCP `capture` tool takes `color_scheme` (`dark: true` still means dark)
+- Reuses signed-in sessions: `iris login --session matteros https://app.example.com` opens a visible browser for one manual sign-in, then `iris --session matteros https://app.example.com/va/matters` (or MCP `capture` with `session`) captures with its cookies and storage. Sessions live under the OS data dir (`~/Library/Application Support/iris/sessions` on macOS)
 
 Element capture is intentionally CSS-selector based: Iris captures the first match in document order. `--selector` conflicts with `--full`; `--padding` requires it. Cross-origin iframe contents and capturing every match are not supported.
 
@@ -140,9 +149,86 @@ Element capture is intentionally CSS-selector based: Iris captures the first mat
 {"status":"ok","url":"https://example.com/","output":"/absolute/example.com.png","mode":"element","selector":"h1","padding":24,"css_width":180,"css_height":72,"scale":2.0,"format":"png","bytes":14231}
 ```
 
+## Faster captures
+
+For quick previews, pass `--fast` on the command line or `fast: true` in MCP
+and workflow requests. Iris finishes running finite animations immediately
+and defaults to 1×. An explicit `--scale` or `scale` still wins. This can
+trigger animation completion handlers earlier than usual, so use the default
+mode when timing matters. Both modes wait for fonts and nearby images and
+honor explicit waits.
+
+MCP keeps Chrome open and creates a fresh page for each request. For repeated
+CLI calls on macOS or Linux, run a local server in one terminal and use its
+socket from another.
+
+```sh
+# Terminal 1
+mkdir -p -m 700 "$HOME/.iris"
+iris serve --socket "$HOME/.iris/capture.sock"
+
+# Terminal 2
+iris --socket "$HOME/.iris/capture.sock" --fast localhost:3000 -o preview.png
+iris --socket "$HOME/.iris/capture.sock" localhost:3000 -o final.png
+```
+
+Each socket capture runs in a separate browser context with fresh cookies and
+storage. The server accepts up to four concurrent requests from the same OS user.
+The client writes the output file. Set `--chrome` on the server. Use the regular
+CLI for named sessions or workflow files. Press Ctrl-C in the server terminal
+to close Chrome and remove the socket. The regular CLI starts no background service.
+
+## Repeatable workflows
+
+Put the URL, viewport, interactions, redactions, annotations, selector, and
+output filename in a YAML or JSON recipe, then run the same documentation
+screenshots locally and in CI:
+
+```yaml
+url: https://app.example.com
+size: desktop
+steps:
+  - click: "text=Conditions"
+redact:
+  - ".client-name"
+annotations:
+  - selector: "#search"
+    number: 1
+    label: Find a condition
+  - selector: "#run-analysis"
+    number: 2
+    label: Review documents
+output: shots/conditions.png
+```
+
+```sh
+iris --workflow docs/conditions.yaml --json   # repeatable; --workflow is repeatable too
+iris --workflow docs/conditions.yaml --dry-run  # print the resolved plan without launching Chrome
+```
+
+Recipes validate strictly (unknown fields fail fast naming the field) and
+share one code path with MCP `capture`, so a file, a flag invocation, and a
+tool call with the same values capture identically. Recipes carry their own
+capture spec including timeout; `--jobs`, `--chrome`, and `--json` still
+apply. In CI:
+
+```yaml
+- run: iris --workflow docs/conditions.yaml --json
+```
+
 ## Benchmarking
 
 Capture time includes navigation and Iris's correctness waits, so compare the same URL, capture mode, viewport, scale, Chrome version, and hardware. Prefer a deterministic local page when comparing releases; public URLs add network and server variance.
+
+Run the local benchmark with Python 3. It prints JSON Lines with median and
+p95 latency and PNG hashes for CLI, warm CLI (Unix), and MCP captures. It
+checks image dimensions and byte equality across equivalent captures. Use
+the same machine and browser for comparisons.
+
+```sh
+cargo build --release --locked
+python3 scripts/benchmark.py --runs 10
+```
 
 For a repeatable one-shot CLI benchmark from this repository, install [hyperfine](https://github.com/sharkdp/hyperfine) and run:
 
@@ -154,7 +240,7 @@ hyperfine --warmup 1 --runs 10 \
     -o /tmp/iris-benchmark.png'
 ```
 
-The CLI starts a Chrome process for every invocation. MCP keeps one Chrome process alive for the server's lifetime, so benchmark it separately: initialize once, record the first `capture`, then report the median and p95 of at least ten identical subsequent calls. Measure from JSON-RPC request to complete tool response and exclude model time.
+Without `--socket`, the CLI starts a Chrome process for every invocation. MCP keeps one Chrome process alive for the server's lifetime, so benchmark it separately: initialize once, record the first `capture`, then report the median and p95 of at least ten identical subsequent calls. Measure from JSON-RPC request to complete tool response and exclude model time.
 
 Reference results (not a performance guarantee):
 
@@ -172,6 +258,8 @@ All reference runs used the local `precise-capture.html` fixture, `.capture-targ
 -o, --out <PATH>       output file (single URL) or directory (batch)
 -s, --size <SIZE>      WxH, or desktop (1440x900@2x) | iphone (390x844@3x) | ipad (1024x1366@2x)
     --full             capture the full page height
+    --fast             finish finite animations and default to 1×
+    --socket <PATH>    connect to iris serve (macOS and Linux)
     --selector <CSS>   capture the first element matching a CSS selector
     --padding <PX>     nonnegative CSS-pixel padding around a selected element
     --dark             emulate prefers-color-scheme: dark
@@ -185,7 +273,7 @@ All reference runs used the local `precise-capture.html` fixture, `.capture-targ
     --json             emit one JSON object per completed capture
 ```
 
-`iris mcp [--chrome <PATH>]` serves the single-image `capture` tool over stdio. Batch capture, browser interaction scripting, diffs, and review workflows remain outside Iris.
+`iris mcp [--chrome <PATH>]` serves the single-image `capture` tool over stdio.
 
 ## License
 
