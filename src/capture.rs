@@ -654,8 +654,24 @@ impl Session {
                     .timeout
                     .saturating_sub(started.elapsed())
                     .saturating_sub(Duration::from_millis(500));
-                self.eval(page, interaction_js(step, index, budget.as_millis() as u64))
+                if let InteractionStep::Press { key } = step {
+                    // Element::press_key sends native input to the focused control.
+                    page.find_element("html")
+                        .await?
+                        .press_key(key)
+                        .await
+                        .with_context(|| format!("step {} (press): {key}", index + 1))?;
+                    continue;
+                }
+                let value = self
+                    .eval(page, interaction_js(step, index, budget.as_millis() as u64))
                     .await?;
+                if matches!(step, InteractionStep::Hover { .. }) {
+                    let [x, y]: [f64; 2] = serde_json::from_value(value)?;
+                    page.move_mouse(chromiumoxide::layout::Point::new(x, y))
+                        .await
+                        .with_context(|| format!("step {} (hover)", index + 1))?;
+                }
             }
             // Interactions can start image loads, IntersectionObservers, and
             // transitions that the initial settle could not see.
@@ -1136,9 +1152,9 @@ fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64) -> Strin
   }}
   element.scrollIntoView({{ block: "center", inline: "center" }});
   await frames();
+  element.focus({{ preventScroll: true }});
   const fire = (type) => element.dispatchEvent(new Event(type, {{ bubbles: true }}));
   if (element.isContentEditable) {{
-    element.focus();
     document.execCommand("selectAll", false, null);
     if (!document.execCommand("insertText", false, text)) element.textContent = text;
     fire("input");
@@ -1183,31 +1199,12 @@ fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64) -> Strin
   }}
   element.scrollIntoView({{ block: "center", inline: "center" }});
   await frames();
-  // Synthetic events reach JS listeners; CSS :hover may not apply to them.
-  try {{ element.focus({{ preventScroll: true }}); }} catch {{}}
   const rect = element.getBoundingClientRect();
-  const at = {{ bubbles: true, cancelable: true, view: window,
-    clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }};
-  element.dispatchEvent(new PointerEvent("pointerover", at));
-  element.dispatchEvent(new MouseEvent("mouseover", at));
-  element.dispatchEvent(new MouseEvent("mouseenter", at));
+  return [rect.left + rect.width / 2, rect.top + rect.height / 2];
 }})()"##
             )
         }
-        InteractionStep::Press { key } => {
-            let key = serde_json::to_string(key).expect("key is serializable");
-            format!(
-                r##"(() => {{
-  {prelude}
-  const key = {key};
-  if (!key) throw new Error(label + ": press needs a key");
-  const target = document.activeElement || document.body;
-  for (const type of ["keydown", "keypress", "keyup"]) {{
-    target.dispatchEvent(new KeyboardEvent(type, {{ key, bubbles: true, cancelable: true, view: window }}));
-  }}
-}})()"##
-            )
-        }
+        InteractionStep::Press { .. } => unreachable!("key presses use native browser input"),
         InteractionStep::WaitFor { selector } => {
             let selector = serde_json::to_string(selector).expect("selector is serializable");
             format!(
@@ -1229,7 +1226,7 @@ fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64) -> Strin
 /// text nodes and form values. Returns the number of boxes drawn.
 fn mask_js(opts: &Opts) -> String {
     let selectors = serde_json::to_string(&opts.masks).expect("masks are serializable");
-    let blur = match opts.mask_blur_px {
+    let blur = match opts.mask_blur_px.filter(|px| *px > 0) {
         Some(px) => px.to_string(),
         None => "null".into(),
     };
@@ -1250,11 +1247,16 @@ fn mask_js(opts: &Opts) -> String {
   const blurPx = {blur};
   const patterns = {patterns};
   let count = 0;
+  // A body overlay cannot cover native dialogs or popovers. Put masks
+  // above them in the browser's top layer, using viewport coordinates.
+  const topLayer = document.querySelector(":modal, :popover-open, :fullscreen");
   const cover = (x, y, w, h) => {{
     if (!(w > 0 && h > 0) || ![x, y, w, h].every(Number.isFinite)) return;
     const veil = document.createElement("div");
     veil.dataset.iris = "mask";
-    let css = "position:absolute;left:" + x + "px;top:" + y + "px;"
+    if (topLayer) veil.popover = "manual";
+    let css = "all:initial;position:" + (topLayer ? "fixed" : "absolute") + ";inset:auto;"
+      + "left:" + x + "px;top:" + y + "px;"
       + "width:" + w + "px;height:" + h + "px;z-index:2147483645;"
       + "pointer-events:none;margin:0;padding:0;";
     if (blurPx === null) css += "background:#111310;";
@@ -1262,10 +1264,15 @@ fn mask_js(opts: &Opts) -> String {
       + "-webkit-backdrop-filter:blur(" + blurPx + "px);";
     veil.style.cssText = css;
     document.body.appendChild(veil);
+    if (topLayer) {{
+      veil.showPopover();
+      if (!veil.matches(":popover-open")) throw new Error("could not display redaction mask");
+    }}
     count++;
   }};
   const box = (rect) => cover(
-    rect.left + window.scrollX, rect.top + window.scrollY, rect.width, rect.height,
+    rect.left + (topLayer ? 0 : window.scrollX), rect.top + (topLayer ? 0 : window.scrollY),
+    rect.width, rect.height,
   );
   for (const selector of selectors) {{
     let nodes;
@@ -1684,17 +1691,7 @@ mod tests {
             1000,
         );
         assert!(hover.contains(r#"const label = "step 3 (hover)""#));
-        assert!(hover.contains("pointerover"));
-
-        let press = interaction_js(
-            &InteractionStep::Press {
-                key: "Enter".into(),
-            },
-            3,
-            1000,
-        );
-        assert!(press.contains(r#"const label = "step 4 (press)""#));
-        assert!(press.contains(r#"const key = "Enter""#));
+        assert!(hover.contains("rect.left + rect.width / 2"));
 
         let wait = interaction_js(
             &InteractionStep::WaitFor {
@@ -2061,7 +2058,24 @@ mod tests {
         assert_eq!(dialog.width, 220);
         assert!(dialog.height >= 60);
 
-        // Fill + key press run cleanly ahead of a viewport capture.
+        let hover = session
+            .capture(
+                url.as_str(),
+                &step_opts(
+                    viewport,
+                    vec![InteractionStep::Hover {
+                        selector: "#open-btn".into(),
+                    }],
+                    CaptureMode::Element {
+                        selector: "#open-btn:hover".into(),
+                        padding: 0,
+                    },
+                ),
+            )
+            .await?;
+        assert!(hover.shot.width > 0);
+
+        // Native Enter must submit the focused form.
         let filled_path = temp.join("filled.png");
         let filled = capture_to(
             &session,
@@ -2076,6 +2090,9 @@ mod tests {
                     },
                     InteractionStep::Press {
                         key: "Enter".into(),
+                    },
+                    InteractionStep::WaitFor {
+                        selector: "form[data-submitted]".into(),
                     },
                 ],
                 CaptureMode::Viewport,
@@ -2153,6 +2170,26 @@ mod tests {
         // Redaction visibly changes pixels; the order number and surrounding
         // prose keep the shot recognizable as the same page.
         assert_ne!(masked_image.data, plain.data);
+
+        // Different private text must render identically under a mask, even
+        // inside a modal. A zero blur must be as opaque as the default.
+        let mut modal = url.clone();
+        modal.set_query(Some("private=alpha"));
+        let hidden = session
+            .capture(
+                modal.as_str(),
+                &mask_opts(viewport, vec!["#secret".into()], None, vec![]),
+            )
+            .await?;
+        assert_eq!(hidden.shot.masked, 1);
+        modal.set_query(Some("private=bravo"));
+        let other = session
+            .capture(
+                modal.as_str(),
+                &mask_opts(viewport, vec!["#secret".into()], Some(0), vec![]),
+            )
+            .await?;
+        assert_eq!(hidden.data, other.data);
 
         // Blur mode draws the same boxes through backdrop-filter instead.
         let blurred = session

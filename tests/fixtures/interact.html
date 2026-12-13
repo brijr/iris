@@ -65,6 +65,12 @@
         dialog.textContent = "Analysis running";
         document.getElementById("dialog-host").appendChild(dialog);
       });
+      document.querySelector("form").addEventListener("submit", event => {
+        event.preventDefault();
+        if (event.isTrusted && document.querySelector("#search").value === "asthma") {
+          event.target.dataset.submitted = "true";
+        }
+      });
     </script>
   </body>
 </html>

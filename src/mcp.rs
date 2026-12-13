@@ -126,7 +126,7 @@ impl RedactPattern {
 
 /// One pre-capture interaction. Array order is the execution order.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum StepRequest {
     Click {
         /// CSS selector or `text=...` to click.
@@ -692,6 +692,16 @@ mod tests {
             redact: None,
             mask_blur_px: None,
             redact_patterns: None,
+        }
+    }
+
+    #[test]
+    fn steps_reject_unknown_or_multiple_actions() {
+        for json in [
+            r#"{"click":"a","wait_for":"b"}"#,
+            r#"{"fill":"a","text":"x","typo":1}"#,
+        ] {
+            assert!(serde_json::from_str::<StepRequest>(json).is_err());
         }
     }
 

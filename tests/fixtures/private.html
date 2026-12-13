@@ -32,5 +32,15 @@
       <p>Order 90210 ships Thursday.</p>
       <label>Contact email <input id="contact" type="text" value="ada@example.com"></label>
     </div>
+    <script>
+      const text = new URLSearchParams(location.search).get("private");
+      if (text) {
+        const dialog = document.createElement("dialog");
+        dialog.innerHTML = '<div id="secret" style="width:160px;height:40px"></div>';
+        dialog.firstChild.textContent = text;
+        document.body.appendChild(dialog);
+        dialog.showModal();
+      }
+    </script>
   </body>
 </html>
