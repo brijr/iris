@@ -8,12 +8,14 @@
 iris example.com                        # 1440×900 @2x → example.com.png
 iris --full --dark tailwindcss.com      # full page, dark color scheme
 iris --size iphone stripe.com           # 390×844 @3x with a mobile UA
+iris --responsive localhost:3000 -o home.png
+iris diff before.png after.png -o changes.png --json
 iris --selector '#hero' --padding 24 app.dev # first matching element, tightly framed
 iris -o shots/ a.com b.com c.com        # batch, captured concurrently
 cat urls.txt | iris - -o shots/         # batch from stdin (# comments ok)
 iris -o hero.jpg --wait-for 'h1' app.dev
 iris --selector 'h1' --json app.dev      # machine-readable JSON Lines
-iris app.dev \                            # annotated walkthrough step
+iris app.dev \
   --point '#conditions-tab' 'Open Conditions' \
   --point '#search' 'Find a condition' \
   --point '#run-analysis' 'Run analysis'
@@ -35,6 +37,11 @@ The crates.io package is named `iris-screenshot`; the installed command is `iris
 
 The only runtime dependency is an installed Chrome-family browser (Chrome, Chromium, Edge, or Brave).
 Building from source requires Rust 1.88 or newer.
+
+Run `iris doctor` to check your installation. It starts the current binary as a
+local MCP server, lists its tools, and uses Chrome to capture a small offline
+fixture. It checks the PNG pixels and the returned dimensions. Use
+`--chrome PATH` to choose a browser or `--json` for a machine-readable report.
 
 ## Screenshots
 
@@ -63,7 +70,32 @@ iris iris.bridger.to --size iphone -o iris-mobile.png
 
 ## MCP setup
 
-Iris includes a local stdio MCP server in the same binary. Add it to Codex:
+Iris includes a local stdio MCP server in the same binary. To set up a project,
+run these commands in its root directory. Pick one client.
+
+```sh
+iris init codex --dry-run
+iris init codex
+iris doctor --agent codex
+```
+
+| Client | Setup | Project file |
+| --- | --- | --- |
+| [Codex](https://developers.openai.com/codex/mcp/) | `iris init codex` (default) | `.codex/config.toml` |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | `iris init claude` | `.mcp.json` |
+| [Cursor](https://cursor.com/docs/context/mcp) | `iris init cursor` | `.cursor/mcp.json` |
+
+`init` adds an `iris` entry that runs `iris mcp`. It preserves other servers,
+leaves a matching entry alone, and stops on conflicts or malformed files.
+JSON files are reformatted. Review changes before committing client config.
+Use `--dir DIR` to select another project or `--json` for automation.
+
+`doctor --agent CLIENT` also checks the project entry and whether `iris` on
+your shell's PATH points to the binary being tested. It never executes a
+project's configured command. Reload the client and approve the project if
+prompted. A successful local check doesn't prove a running client has reloaded.
+
+For a user-wide Codex install, use this instead of project setup:
 
 ```
 codex mcp add iris -- iris mcp
@@ -82,7 +114,7 @@ Or use the equivalent configuration in another MCP client:
 }
 ```
 
-The server exposes one tool, `capture`, which returns the image inline with structured metadata. It writes nothing by default; pass `output` when the agent also needs a file.
+The server exposes one tool, `capture`, which returns images inline with structured metadata. It writes nothing by default; pass `output` when the agent also needs a file.
 
 ```json
 {
@@ -170,6 +202,53 @@ Element capture is intentionally CSS-selector based: Iris captures the first mat
 {"status":"ok","url":"https://example.com/","output":"/absolute/example.com.png","mode":"element","selector":"h1","padding":24,"css_width":180,"css_height":72,"scale":2.0,"format":"png","bytes":14231}
 ```
 
+## Responsive captures
+
+```sh
+iris --responsive localhost:3000 -o shots/home.png
+iris --responsive --fast --json --selector main iris.bridger.to -o shots/main.png
+```
+
+The first command writes `home-desktop.png`, `home-ipad.png`, and
+`home-iphone.png` in `shots/`. Each gets the same options, with the preset's
+own viewport, user agent and scale. Use `--scale 1` for a common scale.
+`--responsive` conflicts with `--size`. Steps run once per size, so avoid
+repeating actions that submit data. CLI JSON lines arrive in completion order.
+
+Set `responsive: true` in a workflow or send
+`{"url":"localhost:3000","responsive":true,"fast":true}` to MCP. The tool
+returns three labeled images in desktop, iPad, iPhone order and a structured
+`captures` list of `{size, report}` pairs. A failure marks the batch as an
+error and keeps the successful results. A single capture retains the original
+response format.
+
+## Visual diffs
+
+```sh
+iris localhost:3000 --size desktop --scale 1 -o before.png
+# Make the change, then repeat the same capture.
+iris localhost:3000 --size desktop --scale 1 -o after.png
+iris diff before.png after.png -o changes.png --json
+```
+
+`iris diff` compares decoded RGBA pixels from PNG, JPEG, or WebP files. It
+works offline without Chrome. Red marks changed pixels, blue marks pixels
+only in the baseline, and orange marks pixels only in the new image.
+The optional PNG output is limited to the original pixel coordinates. Images
+are aligned at the top left and never resized. The comparison canvas is
+limited to 64 megapixels.
+
+The JSON report includes both image sizes, changed and total pixel counts,
+the changed percentage and the smallest bounding box around the changes
+(`null` for identical images). Total pixels count the union of both images.
+By default any difference fails. For example, `--threshold 4 --max-percent 0.1`
+ignores channel differences up to 4 out of 255 and accepts up to 0.1% changed
+pixels. Pixels outside either image always count as changed.
+
+- Exit 0 means the comparison passed.
+- Exit 1 means the change exceeded the tolerance.
+- Exit 2 means the command or input was invalid.
+
 ## Faster captures
 
 For quick previews, pass `--fast` on the command line or `fast: true` in MCP
@@ -198,6 +277,14 @@ storage. The server accepts up to four concurrent requests from the same OS user
 The client writes the output file. Set `--chrome` on the server. Use the regular
 CLI for named sessions or workflow files. Press Ctrl-C in the server terminal
 to close Chrome and remove the socket. The regular CLI starts no background service.
+
+Both servers prepare one unused tab for the next request. Socket captures
+still use a new isolated context every time. To trade normal frame pacing
+for lower preview latency, set `IRIS_UNTHROTTLED=1` when launching the CLI,
+`iris serve`, or `iris mcp`. This lets headless Chrome draw frames faster
+than the display refresh rate. It can use more CPU and change the timing of
+frame-driven pages. Leave it unset for animation-sensitive work. Named
+sessions keep normal frame pacing.
 
 ## Repeatable workflows
 
@@ -248,8 +335,13 @@ the same machine and browser for comparisons.
 
 ```sh
 cargo build --release --locked
-python3 scripts/benchmark.py --runs 10
+python3 scripts/benchmark.py --runs 12
+IRIS_UNTHROTTLED=1 python3 scripts/benchmark.py --runs 12
 ```
+
+`cli_fast` includes a fresh browser launch. `warm_cli_fast` sends requests back
+to back. `warm_cli_fast_idle` leaves a 250 ms gap between calls, outside the
+timer, to measure latency after the server has prepared a tab.
 
 For a repeatable one-shot CLI benchmark from this repository, install [hyperfine](https://github.com/sharkdp/hyperfine) and run:
 
@@ -263,21 +355,32 @@ hyperfine --warmup 1 --runs 10 \
 
 Without `--socket`, the CLI starts a Chrome process for every invocation. MCP keeps one Chrome process alive for the server's lifetime, so benchmark it separately: initialize once, record the first `capture`, then report the median and p95 of at least ten identical subsequent calls. Measure from JSON-RPC request to complete tool response and exclude model time.
 
-Reference results (not a performance guarantee):
+### Reference results
 
-| Iris | Machine | Chrome | Workload | Result |
-| --- | --- | --- | --- | --- |
-| 0.4.1 | Apple M2 Max, macOS 26.5.2 | 151.0.7922.138 | One-shot CLI, 10 runs after one warmup | 1.00 s median |
-| 0.4.1 | Apple M2 Max, macOS 26.5.2 | 151.0.7922.138 | MCP first capture | 965 ms |
-| 0.4.1 | Apple M2 Max, macOS 26.5.2 | 151.0.7922.138 | MCP next 10 captures | 366 ms median, 383 ms p95 |
+Median / p95 in milliseconds for Iris 0.5.0, using the two 12-run commands
+above on an Apple M5 Max, macOS 27.0.1 and Chrome 158.0.8127.108. Each row
+uses the local `precise-capture.html` element with 24px padding, PNG and
+scale 1. All rows produced byte-identical images on this fixture. Live sites
+will vary with network, animations and content.
 
-All reference runs used the local `precise-capture.html` fixture, `.capture-target`, 24px padding, PNG, and scale 1. Record `iris --version`, the Chrome version, and the exact command with any published result.
+| Capture | Normal frame pacing | `IRIS_UNTHROTTLED=1` |
+| --- | ---: | ---: |
+| Fresh CLI | 662 / 672 | 601 / 617 |
+| Fresh CLI, fast | 452 / 503 | 398 / 403 |
+| Socket, fast, back to back | 180 / 187 | 128 / 131 |
+| Socket, fast, after 250 ms idle | 129 / 134 | 74 / 77 |
+| Warm MCP | 302 / 333 | 223 / 226 |
+| Warm MCP, fast | 131 / 151 | 44 / 46 |
+
+The fixture starts a 180 ms CSS transition when the element scrolls into
+view. Fast mode finishes it early. The normal capture waits for it.
 
 ## Flags
 
 ```
 -o, --out <PATH>       output file (single URL) or directory (batch)
 -s, --size <SIZE>      WxH, or desktop (1440x900@2x) | iphone (390x844@3x) | ipad (1024x1366@2x)
+    --responsive       capture desktop, ipad and iphone with separate output paths
     --full             capture the full page height
     --fast             finish finite animations and default to 1×
     --socket <PATH>    connect to iris serve (macOS and Linux)
@@ -288,13 +391,13 @@ All reference runs used the local `precise-capture.html` fixture, `.capture-targ
     --wait <MS>        extra settle delay after smart waiting
     --wait-for <CSS>   wait until a selector exists before capturing
     --scale <N>        device scale factor (overrides the preset's)
-    --jobs <N>         concurrent captures (default: min(4, URLs))
+    --jobs <N>         concurrent captures (default: min(4, captures))
     --timeout <SECS>   per-page budget (default: 30)
     --chrome <PATH>    browser binary (auto-detected; also via $CHROME)
     --json             emit one JSON object per completed capture
 ```
 
-`iris mcp [--chrome <PATH>]` serves the single-image `capture` tool over stdio.
+`iris mcp [--chrome <PATH>]` serves the `capture` tool over stdio.
 
 ## License
 

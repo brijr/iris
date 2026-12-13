@@ -20,13 +20,18 @@ PAGE = ROOT / "tests/fixtures/precise-capture.html"
 ELEMENT = dict(url=PAGE.as_uri(), selector=".capture-target", padding=24, scale=1)
 
 
-def measure(name, runs, capture, size, expected=None):
+def measure(name, runs, capture, size, expected=None, *, idle_ms=0):
     times = []
     for _ in range(runs):
+        if idle_ms:
+            time.sleep(idle_ms / 1000)
         ms, data = capture()
         times.append(ms)
-        if data[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", data[16:24]) != size:
-            raise ValueError(f"{name} produced an unexpected image")
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            raise ValueError(f"{name} did not produce a PNG")
+        actual = struct.unpack(">II", data[16:24])
+        if actual != size:
+            raise ValueError(f"{name} produced {actual}, expected {size}")
         digest = hashlib.sha256(data).hexdigest()
         if expected is not None and expected != digest:
             raise ValueError(f"{name} changed the expected pixels")
@@ -34,6 +39,7 @@ def measure(name, runs, capture, size, expected=None):
     print(json.dumps(dict(
         workload=name, runs=runs, median_ms=round(statistics.median(times), 1),
         p95_ms=round(sorted(times)[math.ceil(runs * .95) - 1], 1),
+        idle_ms=idle_ms, unthrottled=os.environ.get("IRIS_UNTHROTTLED") == "1",
         sha256=expected,
     )), flush=True)
     return expected
@@ -54,6 +60,7 @@ def benchmark(args, temp):
 
     cli()  # exclude the first launch from the one-shot CLI sample
     digest = measure("cli", args.runs, cli, size)
+    measure("cli_fast", args.runs, lambda: cli("--fast"), size, digest)
     if os.name == "posix":
         server = subprocess.Popen([args.binary, "serve", "--socket", socket],
                                   stderr=subprocess.PIPE)
@@ -65,6 +72,10 @@ def benchmark(args, temp):
                 flags = ["--socket", socket] + (["--fast"] if fast else [])
                 measure("warm_cli_fast" if fast else "warm_cli", args.runs,
                         lambda: cli(*flags), size, digest)
+            # Report interactive latency separately from back-to-back throughput.
+            measure("warm_cli_fast_idle", args.runs,
+                    lambda: cli("--socket", socket, "--fast"), size, digest,
+                    idle_ms=250)
         finally:
             server.terminate()
             server.wait(timeout=15)

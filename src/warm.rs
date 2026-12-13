@@ -84,7 +84,7 @@ async fn handle(session: &Session, mut stream: UnixStream) -> Result<()> {
     check_peer(&stream)?;
     let (url, opts): (String, Opts) =
         timeout(Duration::from_secs(5), receive(&mut stream)).await??;
-    let result = session.capture_isolated(&url, &opts).await;
+    let result = session.capture(&url, &opts).await;
     timeout(Duration::from_secs(10), async {
         let header = result
             .as_ref()
@@ -124,7 +124,9 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         .with_context(|| format!("binding Iris socket {}", args.socket.display()))?;
     let result = async {
         std::fs::set_permissions(&args.socket, std::fs::Permissions::from_mode(0o600))?;
-        let session = Session::launch(args.chrome, Viewport::desktop()).await?;
+        let session = Session::launch(args.chrome, Viewport::desktop())
+            .await?
+            .isolated_server();
         eprintln!("Iris ready at {}", args.socket.display());
         let result = listen(listener, &session).await;
         session.close().await;

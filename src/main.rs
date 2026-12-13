@@ -1,4 +1,6 @@
+mod agent;
 mod capture;
+mod diff;
 mod mcp;
 #[cfg(unix)]
 mod warm;
@@ -16,8 +18,7 @@ use clap::{Args, Parser, Subcommand};
 use futures::StreamExt;
 use url::Url;
 
-/// Screenshot live websites. Minimal interface, powerful engine:
-/// smart waiting, lazy-load handling, retina output, concurrent capture.
+/// Take website screenshots from the command line or over MCP.
 #[derive(Parser)]
 #[command(
     name = "iris",
@@ -30,6 +31,10 @@ Examples:
   iris example.com                      1440\u{d7}900 @2x \u{2192} example.com.png
   iris --full --dark tailwindcss.com    full page, dark color scheme
   iris --selector '#hero' --padding 24 app.dev
+  iris --responsive app.dev -o home.png
+  iris diff before.png after.png -o changes.png
+  iris init codex                       configure the current project
+  iris doctor --agent codex             verify Chrome and MCP
   iris mcp                              serve the capture tool over stdio
   cat urls.txt | iris - -o shots/       concurrent batch from stdin"
 )]
@@ -43,6 +48,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Compare two screenshots (exit 0 within tolerance, 1 changed, 2 error)
+    Diff(diff::Diff),
+    /// Check Chrome, an actual MCP capture and optional project configuration
+    Doctor(agent::Doctor),
+    /// Register Iris as a local MCP server in this project
+    Init(agent::Init),
     /// Serve Iris as a local Model Context Protocol camera
     Mcp(mcp::McpArgs),
     /// Keep Chrome warm for local --socket captures until interrupted
@@ -100,6 +111,10 @@ struct CaptureArgs {
     /// Viewport: WxH, or a preset: desktop (1440x900@2x), iphone (390x844@3x), ipad (1024x1366@2x)
     #[arg(short, long, default_value = "desktop", value_name = "SIZE")]
     size: String,
+
+    /// Capture desktop, iPad and iPhone, suffixing each output filename
+    #[arg(long, conflicts_with_all = ["size", "workflow"])]
+    responsive: bool,
 
     /// Capture the full page height
     #[arg(long)]
@@ -188,7 +203,7 @@ struct CaptureArgs {
     #[arg(long, value_name = "N")]
     scale: Option<f64>,
 
-    /// Concurrent captures [default: min(4, number of URLs)]
+    /// Concurrent captures [default: min(4, number of captures)]
     #[arg(long, value_name = "N")]
     jobs: Option<usize>,
 
@@ -215,15 +230,26 @@ struct CaptureArgs {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<std::process::ExitCode> {
+    use std::process::ExitCode;
     let cli = Cli::parse();
     match cli.command {
+        Some(Command::Diff(args)) => return Ok(diff::run(args)),
+        Some(Command::Doctor(args)) => {
+            return agent::doctor(args)
+                .await
+                .map(|ok| ExitCode::from(u8::from(!ok)));
+        }
+        Some(Command::Init(args)) => {
+            return agent::init(args).map(|ok| ExitCode::from(u8::from(!ok)));
+        }
         #[cfg(unix)]
-        Some(Command::Serve(args)) => warm::run(args).await,
-        Some(Command::Mcp(args)) => mcp::run(args).await,
-        Some(Command::Login(args)) => run_login(args).await,
-        None => run_capture(cli.capture).await,
+        Some(Command::Serve(args)) => warm::run(args).await?,
+        Some(Command::Mcp(args)) => mcp::run(args).await?,
+        Some(Command::Login(args)) => run_login(args).await?,
+        None => run_capture(cli.capture).await?,
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Open a visible browser at `url` so the user can sign in, then keep the
@@ -286,11 +312,11 @@ async fn run_capture(mut cli: CaptureArgs) -> Result<()> {
         return run_workflows(cli).await;
     }
     let urls = collect_urls(&cli.urls)?;
-    let viewport = parse_viewport(&cli.size, cli.scale.or(cli.fast.then_some(1.0)))?;
+    let scale = cli.scale.or(cli.fast.then_some(1.0));
+    let viewport = parse_viewport(&cli.size, scale)?;
     let mode = capture_mode(&cli);
     let flag_format = cli.format.as_deref().and_then(Format::from_ext);
     let (targets, format) = resolve_outputs(&urls, cli.out.as_deref(), flag_format).await?;
-    let jobs = cli.jobs.unwrap_or_else(|| urls.len().min(4)).max(1);
 
     let annotations = build_annotations(&cli.point);
 
@@ -315,10 +341,34 @@ async fn run_capture(mut cli: CaptureArgs) -> Result<()> {
         mask_patterns: cli.mask_patterns,
     };
 
+    let variants = if cli.responsive {
+        capture::RESPONSIVE
+            .into_iter()
+            .map(|name| {
+                let mut variant = opts.clone();
+                variant.viewport = parse_viewport(name, scale)?;
+                Ok((Some(name), variant))
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        vec![(None, opts)]
+    };
+    let jobs = cli
+        .jobs
+        .unwrap_or_else(|| (targets.len() * variants.len()).min(4))
+        .max(1);
+    let tasks = targets.iter().flat_map(|(url, path)| {
+        variants.iter().map(move |(name, opts)| {
+            let path = match name {
+                Some(name) => capture::sized_output(path, name),
+                None => path.clone(),
+            };
+            (url, path, opts)
+        })
+    });
     let mut failed = 0usize;
-    let mut stream = futures::stream::iter(targets)
-        .map(|(url, path)| {
-            let opts = &opts;
+    let mut stream = futures::stream::iter(tasks)
+        .map(|(url, path, opts)| {
             let source = &source;
             async move {
                 let capture = source.capture(url.as_str(), opts).await;
@@ -326,15 +376,15 @@ async fn run_capture(mut cli: CaptureArgs) -> Result<()> {
                     Ok(image) => image.write_to(&path).await.map(|()| image.shot),
                     Err(error) => Err(error),
                 };
-                (url, path, result)
+                (url, path, opts, result)
             }
         })
         .buffer_unordered(jobs);
 
-    while let Some((url, path, result)) = stream.next().await {
+    while let Some((url, path, opts, result)) = stream.next().await {
         match result {
             Ok(shot) => {
-                report_success(cli.json, url.as_str(), &path, &opts, &shot)?;
+                report_success(cli.json, url.as_str(), &path, opts, &shot)?;
             }
             Err(err) => {
                 failed += 1;
@@ -371,9 +421,9 @@ async fn run_workflows(cli: CaptureArgs) -> Result<()> {
     for file in &cli.workflow {
         let recipe = workflow::load_recipe(file)?;
         let request = mcp::CaptureRequest::from(recipe);
-        prepared.push(
+        prepared.extend(
             request
-                .prepare()
+                .prepare_batch()
                 .map_err(|err| anyhow::anyhow!("{}: {err:#}", file.display()))?,
         );
     }
@@ -512,6 +562,8 @@ fn workflow_plan(capture: &mcp::PreparedCapture) -> Result<String> {
         "mode": mode.name(),
         "fast": capture.opts.fast,
         "scale": capture.opts.viewport.scale,
+        "viewport_width": capture.opts.viewport.width,
+        "viewport_height": capture.opts.viewport.height,
         "selector": mode.selector(),
         "padding": mode.padding(),
         "color_scheme": capture.opts.color_scheme.name(),

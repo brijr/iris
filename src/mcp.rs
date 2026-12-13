@@ -38,6 +38,10 @@ pub struct CaptureRequest {
     full_page: bool,
     /// Viewport as WxH or desktop, iphone, or ipad. Defaults to desktop.
     size: Option<String>,
+    /// Capture desktop, iPad and iPhone in order. Conflicts with size.
+    /// When output is supplied, each filename gets a size suffix.
+    #[serde(default)]
+    responsive: bool,
     /// Emulate prefers-color-scheme: dark (shorthand for color_scheme dark).
     #[serde(default)]
     dark: bool,
@@ -178,7 +182,7 @@ impl ImageFormat {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct PreparedCapture {
     pub(crate) url: url::Url,
     pub(crate) output: Option<PathBuf>,
@@ -197,6 +201,7 @@ impl From<crate::workflow::Recipe> for CaptureRequest {
             fast: recipe.fast,
             full_page: recipe.full,
             size: recipe.size,
+            responsive: recipe.responsive,
             dark: false,
             color_scheme: recipe.color_scheme,
             format: recipe.format,
@@ -227,6 +232,29 @@ impl From<crate::workflow::Recipe> for CaptureRequest {
 }
 
 impl CaptureRequest {
+    pub(crate) fn prepare_batch(self) -> Result<Vec<PreparedCapture>> {
+        if !self.responsive {
+            return Ok(vec![self.prepare()?]);
+        }
+        if self.size.is_some() {
+            bail!("responsive conflicts with size");
+        }
+        let scale = self.scale.or(self.fast.then_some(1.0));
+        let base = self.prepare()?;
+        crate::capture::RESPONSIVE
+            .into_iter()
+            .map(|size| {
+                let mut variant = base.clone();
+                variant.opts.viewport = parse_viewport(size, scale)?;
+                variant.output = base
+                    .output
+                    .as_deref()
+                    .map(|p| crate::capture::sized_output(p, size));
+                Ok(variant)
+            })
+            .collect()
+    }
+
     pub(crate) fn prepare(self) -> Result<PreparedCapture> {
         let url = normalize_url(self.url.trim())?;
         let selector_supplied = self.selector.is_some();
@@ -453,7 +481,11 @@ impl McpState {
             return Ok(Arc::clone(session));
         }
         let launched = if key.is_empty() {
-            Arc::new(Session::launch(self.chrome.clone(), Viewport::desktop()).await?)
+            Arc::new(
+                Session::launch(self.chrome.clone(), Viewport::desktop())
+                    .await?
+                    .mcp_server(),
+            )
         } else {
             let dir = crate::capture::resolve_session_dir(&key)?;
             Arc::new(
@@ -515,11 +547,37 @@ impl IrisServer {
     }
 
     async fn capture_image(&self, request: CaptureRequest) -> CallToolResult {
-        let prepared = match request.prepare() {
-            Ok(prepared) => prepared,
+        let mut batch = match request.prepare_batch() {
+            Ok(batch) => batch,
             Err(error) => return simple_error(format!("{error:#}")),
         };
+        if batch.len() == 1 {
+            return self.capture_one(batch.pop().unwrap()).await;
+        }
+        let mut content = Vec::new();
+        let mut reports = Vec::new();
+        let mut failed = false;
+        // Keep the image order deterministic and bound concurrent work
+        // through the existing per-server semaphore.
+        let captures =
+            futures::future::join_all(batch.into_iter().map(|p| self.capture_one(p))).await;
+        for (name, result) in crate::capture::RESPONSIVE.into_iter().zip(captures) {
+            failed |= result.is_error == Some(true);
+            content.push(ContentBlock::text(name));
+            content.extend(result.content);
+            reports.push(json!({"size": name, "report": result.structured_content}));
+        }
+        let mut result = if failed {
+            CallToolResult::error(content)
+        } else {
+            CallToolResult::success(content)
+        };
+        result.structured_content =
+            Some(json!({"status": if failed { "error" } else { "ok" }, "captures": reports}));
+        result
+    }
 
+    async fn capture_one(&self, prepared: PreparedCapture) -> CallToolResult {
         let image = match self
             .state
             .capture(
@@ -580,7 +638,7 @@ impl IrisServer {
 
 #[tool_router(router = tool_router)]
 impl IrisServer {
-    /// Capture one trustworthy image of a live page or its first matching element.
+    /// Capture a live page or its first matching element, optionally at three responsive sizes.
     #[tool(
         name = "capture",
         annotations(
@@ -602,7 +660,7 @@ impl ServerHandler for IrisServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("iris", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Iris is a camera for coding agents. Use capture for one page or element at a time; it returns the image inline and saves a file only when output is provided.",
+                "Iris is a camera for coding agents. Use capture for one page or element. Set responsive to true for desktop, iPad and iPhone. Images return inline and files are saved only when output is provided.",
             )
     }
 }
@@ -685,6 +743,7 @@ mod tests {
             fast: false,
             full_page: false,
             size: None,
+            responsive: false,
             dark: false,
             format: None,
             wait_ms: 0,
@@ -1014,6 +1073,7 @@ output: shots/all.png
             fast: false,
             full_page: false,
             size: Some("800x600".into()),
+            responsive: false,
             dark: false,
             color_scheme: Some(ColorSchemeRequest::Dark),
             format: Some(ImageFormat::Jpg),

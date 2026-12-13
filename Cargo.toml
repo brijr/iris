@@ -1,10 +1,11 @@
 [package]
 name = "iris-screenshot"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Minimal, powerful screenshots of live websites"
+description = "Website screenshots for coding agents with a CLI, visual diffs, and an MCP server"
 license = "MIT"
+homepage = "https://iris.bridger.to"
 repository = "https://github.com/brijr/iris"
 readme = "README.md"
 keywords = ["screenshot", "cli", "chrome", "headless", "web"]
@@ -20,10 +21,14 @@ base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
 chromiumoxide = { version = "0.8", default-features = false, features = ["tokio-runtime"] }
 futures = "0.3"
-rmcp = { version = "3.9.0", default-features = false, features = ["macros", "server", "transport-io"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+tempfile = "3.27"
+which = "8"
+toml_edit = "0.22.27"
+rmcp = { version = "3.9.0", default-features = false, features = ["macros", "server", "client", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
-tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "time", "fs", "io-std", "io-util", "net", "signal", "sync"] }
+tokio = { version = "1.53.3", features = ["macros", "rt-multi-thread", "time", "fs", "io-std", "io-util", "process", "net", "signal", "sync"] }
 url = "2.5.9"
 serde-saphyr = "1.1.0"
 
