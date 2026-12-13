@@ -1,5 +1,7 @@
 mod capture;
 mod mcp;
+#[cfg(unix)]
+mod warm;
 mod workflow;
 
 use std::collections::HashMap;
@@ -43,6 +45,9 @@ struct Cli {
 enum Command {
     /// Serve Iris as a local Model Context Protocol camera
     Mcp(mcp::McpArgs),
+    /// Keep Chrome warm for local --socket captures until interrupted
+    #[cfg(unix)]
+    Serve(warm::ServeArgs),
     /// Save a signed-in browser session for later reuse
     Login(LoginArgs),
 }
@@ -195,6 +200,11 @@ struct CaptureArgs {
     #[arg(long, env = "CHROME", value_name = "PATH")]
     chrome: Option<PathBuf>,
 
+    /// Use a running iris serve process for isolated captures
+    #[cfg(unix)]
+    #[arg(long, conflicts_with_all = ["session", "workflow"])]
+    socket: Option<PathBuf>,
+
     /// Capture with a saved session (`iris login --session NAME <url>`)
     #[arg(long, value_name = "NAME")]
     session: Option<String>,
@@ -208,6 +218,8 @@ struct CaptureArgs {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
+        #[cfg(unix)]
+        Some(Command::Serve(args)) => warm::run(args).await,
         Some(Command::Mcp(args)) => mcp::run(args).await,
         Some(Command::Login(args)) => run_login(args).await,
         None => run_capture(cli.capture).await,
@@ -231,7 +243,45 @@ async fn run_login(args: LoginArgs) -> Result<()> {
     Ok(())
 }
 
-async fn run_capture(cli: CaptureArgs) -> Result<()> {
+enum CaptureSource {
+    Local(Box<Session>),
+    #[cfg(unix)]
+    Socket(PathBuf),
+}
+
+impl CaptureSource {
+    async fn open(cli: &mut CaptureArgs, viewport: capture::Viewport) -> Result<Self> {
+        #[cfg(unix)]
+        if let Some(socket) = cli.socket.take() {
+            return Ok(Self::Socket(socket));
+        }
+        let session = if let Some(name) = cli.session.as_deref() {
+            let dir = capture::resolve_session_dir(name)?;
+            Session::launch_with_profile(cli.chrome.take(), viewport, dir).await?
+        } else {
+            Session::launch(cli.chrome.take(), viewport).await?
+        };
+        Ok(Self::Local(Box::new(session)))
+    }
+
+    async fn capture(&self, url: &str, opts: &Opts) -> Result<capture::CapturedImage> {
+        match self {
+            Self::Local(session) => session.capture(url, opts).await,
+            #[cfg(unix)]
+            Self::Socket(socket) => warm::capture(socket, url, opts).await,
+        }
+    }
+
+    async fn close(self) {
+        match self {
+            Self::Local(session) => session.close().await,
+            #[cfg(unix)]
+            Self::Socket(_) => {}
+        }
+    }
+}
+
+async fn run_capture(mut cli: CaptureArgs) -> Result<()> {
     if !cli.workflow.is_empty() {
         return run_workflows(cli).await;
     }
@@ -246,7 +296,8 @@ async fn run_capture(cli: CaptureArgs) -> Result<()> {
 
     let steps = build_steps(&cli);
     let color_scheme = resolve_color_scheme(&cli);
-    let opts = Arc::new(Opts {
+    let source = CaptureSource::open(&mut cli, viewport).await?;
+    let opts = Opts {
         viewport,
         mode: mode.clone(),
         color_scheme,
@@ -262,30 +313,20 @@ async fn run_capture(cli: CaptureArgs) -> Result<()> {
         masks: cli.mask,
         mask_blur_px: cli.mask_blur,
         mask_patterns: cli.mask_patterns,
-    });
-
-    let session = if let Some(name) = cli.session.as_deref() {
-        let dir = capture::resolve_session_dir(name)?;
-        Arc::new(Session::launch_with_profile(cli.chrome, viewport, dir).await?)
-    } else {
-        Arc::new(Session::launch(cli.chrome, viewport).await?)
     };
 
     let mut failed = 0usize;
     let mut stream = futures::stream::iter(targets)
-        .map({
-            let session = Arc::clone(&session);
-            let opts = Arc::clone(&opts);
-            move |(url, path): (Url, PathBuf)| {
-                let session = Arc::clone(&session);
-                let opts = Arc::clone(&opts);
-                async move {
-                    let result = match session.capture(url.as_str(), &opts).await {
-                        Ok(image) => image.write_to(&path).await.map(|()| image.shot),
-                        Err(error) => Err(error),
-                    };
-                    (url, path, result)
-                }
+        .map(|(url, path)| {
+            let opts = &opts;
+            let source = &source;
+            async move {
+                let capture = source.capture(url.as_str(), opts).await;
+                let result = match capture {
+                    Ok(image) => image.write_to(&path).await.map(|()| image.shot),
+                    Err(error) => Err(error),
+                };
+                (url, path, result)
             }
         })
         .buffer_unordered(jobs);
@@ -315,9 +356,7 @@ async fn run_capture(cli: CaptureArgs) -> Result<()> {
     }
 
     drop(stream);
-    if let Ok(session) = Arc::try_unwrap(session) {
-        session.close().await;
-    }
+    source.close().await;
 
     if failed > 0 {
         std::process::exit(1);

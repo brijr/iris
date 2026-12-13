@@ -654,7 +654,7 @@ pub async fn run(args: McpArgs) -> Result<()> {
 }
 
 #[cfg(unix)]
-async fn shutdown_signal() -> Result<()> {
+pub(crate) async fn shutdown_signal() -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let mut terminate = signal(SignalKind::terminate()).context("failed to listen for SIGTERM")?;
@@ -667,7 +667,7 @@ async fn shutdown_signal() -> Result<()> {
 }
 
 #[cfg(not(unix))]
-async fn shutdown_signal() -> Result<()> {
+pub(crate) async fn shutdown_signal() -> Result<()> {
     tokio::signal::ctrl_c()
         .await
         .context("failed to listen for Ctrl-C")

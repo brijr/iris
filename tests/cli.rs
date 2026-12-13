@@ -459,3 +459,71 @@ fn png_dimensions(bytes: &[u8]) -> (u32, u32) {
         u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
     )
 }
+
+#[cfg(unix)]
+#[test]
+fn warm_cli_isolates_captures_and_cleans_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = std::env::temp_dir().join(format!("iris-warm-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let socket = temp.join("s");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_iris"))
+        .args(["serve", "--socket"])
+        .arg(&socket)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let mode = std::fs::metadata(&socket).map(|meta| meta.permissions().mode() & 0o777);
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/session.html");
+    let url = Url::from_file_path(fixture).unwrap();
+    let capture = |selector: &str| {
+        Command::new(env!("CARGO_BIN_EXE_iris"))
+            .current_dir(&temp)
+            .arg("--socket")
+            .arg(&socket)
+            .args([
+                "--json",
+                "--fast",
+                "--selector",
+                selector,
+                "--timeout",
+                "2",
+                "-o",
+                "shot.png",
+                url.as_str(),
+            ])
+            .output()
+            .unwrap()
+    };
+    let first = capture("#always");
+    let isolated = capture("#returning");
+    let again = capture("#always");
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let status = child.wait().unwrap();
+    assert!(ready.contains("Iris ready"), "{ready}");
+    assert!(status.success());
+    assert_eq!(mode.unwrap(), 0o600);
+    assert!(!socket.exists());
+    for output in [first, again] {
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["scale"], 1.0);
+    }
+    assert_eq!(
+        png_dimensions(&std::fs::read(temp.join("shot.png")).unwrap()),
+        (200, 40)
+    );
+    assert!(!isolated.status.success());
+    assert!(
+        String::from_utf8_lossy(&isolated.stdout).contains("selector never appeared"),
+        "{isolated:?}"
+    );
+    std::fs::remove_dir_all(temp).unwrap();
+}

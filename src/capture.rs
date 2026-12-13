@@ -120,7 +120,7 @@ pub fn resolve_session_dir(name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub struct Viewport {
     pub width: u32,
     pub height: u32,
@@ -139,7 +139,7 @@ impl Viewport {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Format {
     Png,
     Jpeg,
@@ -181,7 +181,7 @@ impl Format {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum CaptureMode {
     Viewport,
     FullPage,
@@ -214,7 +214,7 @@ impl CaptureMode {
 
 /// One numbered marker + label pointing at the first element matching `selector`.
 /// Numbering follows flag order; labels are auto-placed to avoid covering the target.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Annotation {
     pub selector: String,
     pub label: String,
@@ -224,7 +224,7 @@ pub struct Annotation {
 /// Forced `prefers-color-scheme` emulation. `System` applies no override and
 /// preserves historical output; `Light`/`Dark` force the scheme explicitly so
 /// output never depends on the machine's OS theme.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Deserialize)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorScheme {
     Light,
@@ -250,7 +250,7 @@ impl ColorScheme {
     }
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Opts {
     pub viewport: Viewport,
     pub mode: CaptureMode,
@@ -285,7 +285,7 @@ impl Opts {
 /// One pre-capture interaction, run in order after navigation settles.
 /// Selectors use first-match semantics; `click` also accepts `text=...` to
 /// match the deepest visible element containing the given text.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum InteractionStep {
     Click { selector: String },
     Fill { selector: String, text: String },
@@ -309,7 +309,7 @@ impl InteractionStep {
 /// Opt-in sensitive-data detector for masking. Conservative by design:
 /// patterns require separators and word boundaries so plain numbers and
 /// order IDs are left alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Deserialize)]
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MaskPattern {
     Email,
@@ -349,7 +349,7 @@ struct OverlayBox {
     height: f64,
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Shot {
     /// Captured width and height in CSS pixels.
     pub width: u32,
@@ -580,9 +580,31 @@ impl Session {
     }
 
     pub async fn capture(&self, url: &str, opts: &Opts) -> Result<CapturedImage> {
+        self.capture_target(url, opts, CreateTargetParams::new("about:blank"))
+            .await
+    }
+
+    #[cfg(unix)]
+    pub async fn capture_isolated(&self, url: &str, opts: &Opts) -> Result<CapturedImage> {
+        let context = self
+            .browser
+            .create_browser_context(Default::default())
+            .await?;
+        let mut target = CreateTargetParams::new("about:blank");
+        target.browser_context_id = Some(context.clone());
+        let result = self.capture_target(url, opts, target).await;
+        self.browser.dispose_browser_context(context).await?;
+        result
+    }
+
+    async fn capture_target(
+        &self,
+        url: &str,
+        opts: &Opts,
+        mut target: CreateTargetParams,
+    ) -> Result<CapturedImage> {
         // Chrome suspends animation frames in background tabs. Independent
         // headless windows keep concurrent captures rendering simultaneously.
-        let mut target = CreateTargetParams::new("about:blank");
         target.new_window = Some(true);
         let page = tokio::time::timeout(opts.timeout, self.browser.new_page(target))
             .await
