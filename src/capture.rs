@@ -781,6 +781,14 @@ impl Session {
             self.eval(
                 page,
                 SETTLE_JS
+                    .replace(
+                        "WHOLE_DOCUMENT",
+                        if matches!(opts.mode, CaptureMode::FullPage) && after_scroll {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    )
                     .replace("FAST_MODE", if opts.fast { "true" } else { "false" })
                     .replace("AFTER_SCROLL", if after_scroll { "true" } else { "false" }),
             )
@@ -842,7 +850,7 @@ impl Session {
                 .await?;
             }
         }
-        settle(matches!(opts.mode, CaptureMode::Element { .. })).await?;
+        settle(!matches!(opts.mode, CaptureMode::Viewport)).await?;
         if opts.wait_ms > 0 {
             tokio::time::sleep(Duration::from_millis(opts.wait_ms)).await;
             settle(false).await?;
@@ -854,19 +862,6 @@ impl Session {
         if matches!(opts.mode, CaptureMode::FullPage) {
             doc_h = self.eval_u32(page, DOC_HEIGHT_JS).await?.max(v.height);
             beyond = doc_h as f64 * v.scale > 16_000.0;
-            if !beyond && doc_h != v.height {
-                page.execute(
-                    SetDeviceMetricsOverrideParams::builder()
-                        .width(v.width as i64)
-                        .height(doc_h as i64)
-                        .device_scale_factor(v.scale)
-                        .mobile(v.mobile)
-                        .build()
-                        .map_err(|e| anyhow!(e))?,
-                )
-                .await?;
-                settle(false).await?;
-            }
         }
 
         // Masks run before overlays so annotations can point at redacted boxes
@@ -898,13 +893,31 @@ impl Session {
                 v.scale,
                 page.screenshot(screenshot_params().build()).await?,
             ),
-            CaptureMode::FullPage => (
-                v.width,
-                doc_h,
-                if beyond { 1.0 } else { v.scale },
-                page.screenshot(screenshot_params().full_page(beyond).build())
+            CaptureMode::FullPage => {
+                // Keep the layout viewport intact. Resizing it stretches 100vh
+                // sections and can push later content outside the saved image.
+                let scale = if beyond { 1.0 } else { v.scale };
+                let clip = ScreenshotViewport::builder()
+                    .x(0.)
+                    .y(0.)
+                    .width(v.width as f64)
+                    .height(doc_h as f64)
+                    .scale(scale / v.scale)
+                    .build()
+                    .map_err(|e| anyhow!(e))?;
+                (
+                    v.width,
+                    doc_h,
+                    scale,
+                    page.screenshot(
+                        screenshot_params()
+                            .clip(clip)
+                            .capture_beyond_viewport(true)
+                            .build(),
+                    )
                     .await?,
-            ),
+                )
+            }
             CaptureMode::Element { selector, padding } => {
                 let value = self.eval(page, element_bounds_js(selector)).await?;
                 let bounds: ElementBounds = serde_json::from_value(value)
@@ -1124,6 +1137,7 @@ const SETTLE_JS: &str = r#"(async () => {
   else await frames();
   if (document.fonts) await document.fonts.ready;
   const near = img => {
+    if (WHOLE_DOCUMENT) return true;
     const r = img.getBoundingClientRect();
     return r.top < innerHeight * 1.5 && r.bottom > -innerHeight * 0.5;
   };
