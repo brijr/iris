@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="414" height="250" viewBox="0 0 414 250" fill="#191918" color="#3047ec">
+  <title>Iris, a film camera drawn with ASCII characters</title>
+  <g font-family="Menlo,Consolas,monospace" font-weight="bold" font-size="10" xml:space="preserve" style="white-space:pre">
+    <text x="72" y="53.9" textLength="258" lengthAdjust="spacingAndGlyphs">_______                             _______</text>
+    <text x="66" y="63.6" textLength="270" lengthAdjust="spacingAndGlyphs">[|||||||]       [=======]           {|||||||}</text>
+    <text x="36" y="73.3" textLength="342" lengthAdjust="spacingAndGlyphs">.=======================================================.</text>
+    <text x="36" y="83.0" textLength="342" lengthAdjust="spacingAndGlyphs">||-----------------------------------------------------||</text>
+    <text x="36" y="92.8" textLength="342" lengthAdjust="spacingAndGlyphs">||  .------.                            .------------. ||</text>
+    <text x="36" y="102.5" textLength="342" lengthAdjust="spacingAndGlyphs">||  | ████ |   iris       █████████     | ░░░░░░░░░░ | ||</text>
+    <text x="36" y="112.2" textLength="342" lengthAdjust="spacingAndGlyphs">||  '------'           ███         ███  '------------' ||</text>
+    <text x="36" y="121.9" textLength="342" lengthAdjust="spacingAndGlyphs">||================== ███  +x+x+x+x+  ███ ==============||</text>
+    <text x="36" y="131.6" textLength="342" lengthAdjust="spacingAndGlyphs">||#▓|:::|▓#▓#▓#▓#▓# ██  x+x       x+x  ██ #▓#▓#▓#▓#▓|##||</text>
+    <text x="36" y="141.4" textLength="342" lengthAdjust="spacingAndGlyphs">||▓#|:::|#▓#▓#▓#▓# ██  x+  ███████  +x  ██ #▓#▓#▓#▓#|##||</text>
+    <text x="36" y="151.1" textLength="342" lengthAdjust="spacingAndGlyphs">||#▓|:::|▓#▓#▓#▓#  █  x+ ███████████ +x  █  #▓#▓#▓#▓|##||</text>
+    <text x="36" y="160.8" textLength="342" lengthAdjust="spacingAndGlyphs">||▓#|:::|#▓#▓#▓#▓ ██  +  ███████████  +  ██ ▓#▓#▓#▓#|##||</text>
+    <text x="36" y="170.5" textLength="342" lengthAdjust="spacingAndGlyphs">||#▓|:::|▓#▓#▓#▓# ██ +x █████████████ x+ ██ #▓#▓#▓#▓|##||</text>
+    <text x="36" y="180.2" textLength="342" lengthAdjust="spacingAndGlyphs">||▓#|:::|#▓#▓#▓#▓ ██  +  ███████████  +  ██ ▓#▓#▓#▓#|##||</text>
+    <text x="36" y="190.0" textLength="342" lengthAdjust="spacingAndGlyphs">||#▓|:::|▓#▓#▓#▓#  █  x+ ███████████ +x  █  #▓#▓#▓#▓|##||</text>
+    <text x="36" y="199.7" textLength="342" lengthAdjust="spacingAndGlyphs">||▓#|:::|#▓#▓#▓#▓# ██  x+  ███████  +x  ██ #▓#▓#▓#▓#|##||</text>
+    <text x="36" y="209.4" textLength="342" lengthAdjust="spacingAndGlyphs">||#▓|:::|▓#▓#▓#▓#▓# ██  x+x       x+x  ██ #▓#▓#▓#▓#▓|##||</text>
+    <text x="36" y="219.1" textLength="342" lengthAdjust="spacingAndGlyphs">||▓#|:::|#▓#▓#▓#▓#▓# ███  +x+x+x+x+  ███ #▓#▓#▓#▓#▓#|##||</text>
+    <text x="36" y="228.8" textLength="342" lengthAdjust="spacingAndGlyphs">||===================  ███         ███  ===============||</text>
+    <text x="36" y="238.6" textLength="342" lengthAdjust="spacingAndGlyphs">'======================   █████████   =================='</text>
+  </g>
+  <path id="star" fill="currentColor" d="M321 1 Q322 23 343 24 Q322 25 321 47 Q320 25 299 24 Q320 23 321 1Z"/>
+  <use href="#star" transform="translate(222 28) scale(.42)"/>
+  <path stroke="#3047ec" stroke-width="2" d="M285 27v10m-5-5h10"/>
+  <use href="#star" transform="translate(27 142) scale(.56)" color="white"/>
+</svg>

@@ -1,8 +1,8 @@
-# iris
+# Iris
 
-<img width="1448" height="1086" alt="ChatGPT Image Aug 18, 2026, 12_50_00 PM" src="https://github.com/user-attachments/assets/9acb5597-afea-41ed-b4a1-63195c2ce662" />
+[![Iris, a camera for coding agents. A film camera drawn in ASCII.](site/iris.png)](site/iris.txt)
 
-A camera for coding agents. One fast command or MCP tool call produces one trustworthy image.
+[Iris](https://iris.bridger.to/) takes screenshots of web pages and individual elements from the command line or over MCP.
 
 ```
 iris example.com                        # 1440×900 @2x → example.com.png
@@ -18,10 +18,6 @@ iris app.dev \                            # annotated walkthrough step
   --point '#search' 'Find a condition' \
   --point '#run-analysis' 'Run analysis'
 ```
-
-`iris --full bridger.to` →
-
-![Full-page capture of bridger.to, taken by iris](.github/demo.png)
 
 ## Install
 
@@ -40,7 +36,32 @@ The crates.io package is named `iris-screenshot`; the installed command is `iris
 The only runtime dependency is an installed Chrome-family browser (Chrome, Chromium, Edge, or Brave).
 Building from source requires Rust 1.88 or newer.
 
-## Give your coding agent eyes
+## Screenshots
+
+Iris captured its own [homepage](https://iris.bridger.to/) at desktop and iPhone sizes. Click either image to see the full resolution.
+
+<p align="center">
+  <a href=".github/iris-desktop.png"><img src=".github/iris-desktop.png" width="76%" alt="Iris homepage on desktop, with the ASCII camera and install command"></a>
+  <a href=".github/iris-mobile.png"><img src=".github/iris-mobile.png" width="22%" alt="Iris homepage on iPhone, with the camera above the Iris wordmark"></a>
+</p>
+
+Run these commands to capture the live page.
+
+```sh
+iris iris.bridger.to -o iris-desktop.png
+iris iris.bridger.to --size iphone -o iris-mobile.png
+```
+
+<details>
+<summary>Full-page example · <code>iris --full bridger.to</code></summary>
+
+![Full-page capture of bridger.to, taken by Iris](.github/demo.png)
+
+</details>
+
+<a id="give-your-coding-agent-eyes"></a>
+
+## MCP setup
 
 Iris includes a local stdio MCP server in the same binary. Add it to Codex:
 

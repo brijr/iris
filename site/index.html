@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Iris · A camera for coding agents</title>
+  <meta name="description" content="Give Iris a URL or a CSS selector and get a screenshot back. A small open-source CLI and MCP server for coding agents.">
+  <meta name="theme-color" content="#fcfcfa">
+  <link rel="canonical" href="https://iris.bridger.to/">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" as="image" href="camera.svg">
+  <meta property="og:title" content="Iris · A camera for coding agents">
+  <meta property="og:description" content="Take screenshots of websites from the command line or over MCP.">
+  <meta property="og:image" content="https://iris.bridger.to/iris.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Iris, a camera for coding agents. A film camera drawn in ASCII.">
+  <meta property="og:url" content="https://iris.bridger.to/">
+  <meta name="twitter:card" content="summary_large_image">
+  <style>
+    :root {
+      color: #191918;
+      background: #fcfcfa;
+      font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --blue: #3047ec;
+      --mono: Menlo, Consolas, "Liberation Mono", monospace;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      text-align: center;
+    }
+    main { width: min(100% - 2rem, 24rem); padding: 2rem 0 }
+    a { color: inherit; text-decoration: none }
+    a:hover, button:hover { color: var(--blue) }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 4px }
+    .camera { display: block; width: min(72%, 18rem); margin: 0 auto 1.4rem }
+    img { display: block; width: 100%; height: auto }
+    h1 { margin: 0; font: bold italic 4.5rem/.95 "Times New Roman", Times, serif; letter-spacing: -.055em }
+    p { margin: .65rem 0 1.9rem; font-size: 1.125rem; letter-spacing: -.025em }
+    .command {
+      display: inline-flex;
+      align-items: center;
+      gap: .5rem;
+      padding-left: 1rem;
+      background: #f1f1ee;
+      border-radius: .55rem;
+      font: clamp(.75rem, 3.5vw, .875rem)/1.5 var(--mono);
+      letter-spacing: -.025em;
+    }
+    code { font: inherit; user-select: all }
+    button {
+      cursor: pointer;
+      color: #62625e;
+      background: none;
+      border: 0;
+      padding: 0;
+      width: 2.875rem;
+      height: 2.875rem;
+    }
+    svg { display: block; width: 17px; height: 17px; margin: auto }
+    .done, .copied .sheets { display: none }
+    .copied .done { display: block; color: var(--blue) }
+    nav { display: flex; gap: 1.5rem; justify-content: center; color: #62625e; font-size: .875rem; margin-top: 1rem }
+    nav a { padding: .7rem 0; text-decoration: underline; text-decoration-color: #c4c4bd; text-underline-offset: .22em }
+    nav a:hover { text-decoration-color: currentColor }
+    [role=status] { display: block; position: absolute; width: 100%; left: 0; font-size: .8125rem; color: #62625e }
+  </style>
+  <noscript><style>.command { padding: .75rem 1rem }</style></noscript>
+</head>
+<body>
+  <main>
+    <a class="camera" href="iris.txt" aria-label="View the camera in plain text">
+      <img src="camera.svg" width="414" height="250" alt="A film camera drawn in ASCII with a blue flash.">
+    </a>
+    <h1>iris</h1>
+    <p>A camera for coding agents.</p>
+    <div class="command">
+      <code>cargo install iris-screenshot</code>
+      <button hidden aria-label="Copy install command" title="Copy install command">
+        <svg viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" fill="none" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
+          <g class="sheets"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12.5 4.5Q12.5 2 10 2H4Q2 2 2 4V10Q2 12.5 4.5 12.5"/></g>
+          <path class="done" d="m3 10 5 5 9-10"/>
+        </svg>
+      </button>
+    </div>
+    <nav aria-label="Resources">
+      <a href="https://github.com/brijr/iris#install">Docs</a>
+      <a href="https://github.com/brijr/iris#give-your-coding-agent-eyes">MCP</a>
+      <a href="https://github.com/brijr/iris">GitHub</a>
+    </nav>
+    <span role="status"></span>
+  </main>
+  <script>
+    const button = document.querySelector('button');
+    const code = document.querySelector('code');
+    const feedback = document.querySelector('[role=status]');
+    let timer;
+    button.hidden = false;
+    button.onclick = async () => {
+      clearTimeout(timer);
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        button.classList.add('copied');
+        feedback.textContent = 'Copied';
+      } catch {
+        getSelection().selectAllChildren(code);
+        feedback.textContent = 'Command selected. Copy it with your keyboard.';
+      }
+      timer = setTimeout(() => {
+        button.classList.remove('copied');
+        feedback.textContent = '';
+      }, 2000);
+    };
+  </script>
+</body>
+</html>
