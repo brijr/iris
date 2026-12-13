@@ -480,7 +480,9 @@ fn workflow_plan(capture: &mcp::PreparedCapture) -> Result<String> {
 /// Pair up flat `--point SELECTOR LABEL` values; numbering follows flag order.
 fn build_annotations(points: &[String]) -> Vec<capture::Annotation> {
     points
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .enumerate()
         .map(|(i, pair)| capture::Annotation {
             selector: pair[0].clone(),
@@ -504,7 +506,9 @@ fn build_steps(cli: &CaptureArgs) -> Vec<capture::InteractionStep> {
     );
     steps.extend(
         cli.fill
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| capture::InteractionStep::Fill {
                 selector: pair[0].clone(),
                 text: pair[1].clone(),
