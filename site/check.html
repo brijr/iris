@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>24 pixels too wide · Iris</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <style>
+    @font-face {font-family:Inter;src:url(inter-latin.woff2) format("woff2");font-display:swap;font-weight:100 900}
+    body {font:16px/1.5 Inter,Arial,sans-serif;letter-spacing:-.03em;color:#191919;margin:auto;width:min(100% - 3rem,30rem);padding:clamp(2rem,9vh,6rem) 0}
+    header,footer {display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;font-size:14px}
+    header a {display:flex;gap:.6rem;align-items:center;text-decoration:none}
+    header span, footer, figcaption {color:#646464}
+    h1 {font-size:clamp(24px,6vw,30px);line-height:1.2;letter-spacing:-.05em;font-weight:550;margin:2.5rem 0 .6rem}
+    a {color:inherit;text-underline-offset:.2em}
+    p {margin:.65rem 0 1.25rem}
+    figure {margin:1.6rem 0}
+    code, output, pre {font:13px/1.65 Menlo,Consolas,monospace;letter-spacing:-.025em}
+    pre {white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f5f5;padding:1rem;border-radius:6px}
+    .track {display:flex;margin:.7rem 0 .35rem;align-items:center;height:34px}
+    .track b {height:100%;width:94.203%;background:#181818;color:white;display:grid;place-items:center;font:12px Menlo,monospace}
+    .track span {height:100%;flex:1;background:repeating-linear-gradient(135deg,#fff 0px 3px,#555 3px 4px)}
+    .fixed .track span {background:none}
+    figcaption {font-size:14px}
+    button {font:inherit;letter-spacing:inherit;color:inherit;padding:.5rem .8rem;border:1px solid #d8d8d8;border-radius:6px;background:white;cursor:pointer}
+    button:hover {background:#f5f5f5}
+    footer {margin-top:2.5rem;border-top:1px solid #eee;padding-top:1rem}
+  </style>
+</head>
+<body>
+  <header><a href="./"><img src="icon.svg" width="24" height="24" alt=""> Iris</a><span>Layout checks · Beta</span></header>
+  <main>
+    <h1>24 pixels too wide</h1>
+    <p>The pricing card fits on desktop. On a phone, the page scrolls sideways. Try the example in the Iris beta.</p>
+    <pre>iris check --demo</pre>
+    <figure aria-label="Pricing card width at the phone preset">
+      <code id="css">width: calc(100% + 24px)</code>
+      <div class="track" aria-hidden="true"><b>390 px</b><span></span></div>
+      <figcaption aria-live="polite">The card is 414 pixels wide. The striped part sits off screen.</figcaption>
+    </figure>
+    <pre id="result">desktop    pass
+ipad       pass
+iphone     fail    24 CSS px overflow</pre>
+    <button type="button" hidden>Try width: 100%</button>
+    <p>To fix the actual page, change the mobile width in <a href="https://github.com/brijr/iris/blob/main/examples/pricing.html">the fixture</a> and run the check again against your copy.</p>
+    <pre>iris check "file://$PWD/examples/pricing.html" --responsive</pre>
+  </main>
+  <footer><a href="./">Back to Iris</a><a href="https://github.com/brijr/iris/blob/main/docs/check.md">Using Iris with your app</a></footer>
+  <script>
+    const button = document.querySelector('button')
+    button.hidden = false
+    button.onclick = () => {
+      const fixed = document.body.classList.toggle('fixed')
+      document.querySelector('#css').textContent = fixed ? 'width: 100%' : 'width: calc(100% + 24px)'
+      document.querySelector('figcaption').textContent = fixed
+        ? 'The card and the viewport are both 390 pixels wide.'
+        : 'The card is 414 pixels wide. The striped part sits off screen.'
+      document.querySelector('#result').textContent = 'desktop    pass\nipad       pass\niphone     ' +
+        (fixed ? 'pass' : 'fail    24 CSS px overflow')
+      button.textContent = fixed ? 'Restore the extra 24px' : 'Try width: 100%'
+    }
+  </script>
+</body>
+</html>

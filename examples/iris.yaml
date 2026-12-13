@@ -1,0 +1,18 @@
+version: 1
+base_url: http://127.0.0.1:3000
+pages:
+  - name: Pricing
+    url: /pricing.html
+    responsive: true
+    ready: '#subscribe'
+    checks:
+      - no-horizontal-overflow
+      - inside: '#subscribe'
+  - name: Help menu
+    url: /menu.html
+    size: iphone
+    steps:
+      - open: '#help'
+    ready: 'details[open]'
+    checks:
+      - visible: '#answer'

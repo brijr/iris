@@ -7,17 +7,30 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install the pinned Chrome for Testing build
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip -o chrome.zip
+          echo '90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423  chrome.zip' | sha256sum -c -
+          unzip -q chrome.zip
+          "$RUNNER_TEMP/chrome-linux64/chrome" --version
+          echo "CHROME=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
       - run: cargo fmt --check
-      - run: cargo clippy -- -D warnings
-      - run: cargo test
-      - run: cargo build
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - name: Record advisory layout checks for the fixture suite
+        continue-on-error: true
+        run: python3 evaluation/tasks.py --verify --binary target/debug/iris --out "$RUNNER_TEMP/iris-eval"
 
   audit:
     runs-on: ubuntu-latest
