@@ -33,7 +33,7 @@ A separate socket experiment compared one prepared context, two with eager refil
 
 ## 2. Compare ordinary agent workflows
 
-This is a separate trial requiring authorization for model usage. The scripts only prepare inputs and grade outputs.
+The [four-task Codex pilot](pilot.md) is complete. Further agent runs require separate authorization. The scripts only prepare inputs and grade outputs.
 
 ```sh
 python3 evaluation/tasks.py --schedule target/trials.csv --seed 73
