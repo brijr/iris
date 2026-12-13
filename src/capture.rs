@@ -12,6 +12,7 @@ use chromiumoxide::cdp::browser_protocol::emulation::{
 use chromiumoxide::cdp::browser_protocol::page::{
     CaptureScreenshotFormat, Viewport as ScreenshotViewport,
 };
+use chromiumoxide::cdp::browser_protocol::target::CreateTargetParams;
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::error::CdpError;
 use chromiumoxide::page::{Page, ScreenshotParams};
@@ -254,6 +255,7 @@ pub struct Opts {
     pub viewport: Viewport,
     pub mode: CaptureMode,
     pub color_scheme: ColorScheme,
+    pub fast: bool,
     pub wait_ms: u64,
     pub wait_for: Option<String>,
     pub timeout: Duration,
@@ -578,7 +580,11 @@ impl Session {
     }
 
     pub async fn capture(&self, url: &str, opts: &Opts) -> Result<CapturedImage> {
-        let page = tokio::time::timeout(opts.timeout, self.browser.new_page("about:blank"))
+        // Chrome suspends animation frames in background tabs. Independent
+        // headless windows keep concurrent captures rendering simultaneously.
+        let mut target = CreateTargetParams::new("about:blank");
+        target.new_window = Some(true);
+        let page = tokio::time::timeout(opts.timeout, self.browser.new_page(target))
             .await
             .map_err(|_| anyhow!("timed out opening a tab"))??;
         let result = tokio::time::timeout(opts.timeout, self.pipeline(&page, url, opts))
@@ -637,7 +643,12 @@ impl Session {
         page.goto(url).await?;
         page.wait_for_navigation().await?;
 
-        self.eval(page, SETTLE_JS.into()).await?;
+        let settle = || {
+            self.eval(
+                page,
+                SETTLE_JS.replace("FAST_MODE", if opts.fast { "true" } else { "false" }),
+            )
+        };
         if let Some(selector) = &opts.wait_for {
             // Undercut the outer timeout so the descriptive selector error surfaces
             // instead of a generic "timed out".
@@ -649,6 +660,7 @@ impl Session {
                 .await?;
         }
         if !opts.steps.is_empty() {
+            settle().await?;
             for (index, step) in opts.steps.iter().enumerate() {
                 let budget = opts
                     .timeout
@@ -673,13 +685,13 @@ impl Session {
                         .with_context(|| format!("step {} (hover)", index + 1))?;
                 }
             }
-            // Interactions can start image loads, IntersectionObservers, and
-            // transitions that the initial settle could not see.
-            self.eval(page, SETTLE_JS.into()).await?;
         }
+        // Settle once at the final scroll position. A full-page traversal also
+        // needs a stable initial height before deciding how far to scroll.
         match &opts.mode {
             CaptureMode::Viewport => {}
             CaptureMode::FullPage => {
+                settle().await?;
                 self.eval(page, SCROLL_JS.into()).await?;
             }
             CaptureMode::Element { selector, .. } => {
@@ -692,14 +704,33 @@ impl Session {
                     wait_and_scroll_js(selector, budget.as_millis() as u64),
                 )
                 .await?;
-                // Scrolling can start image loads, IntersectionObservers, and
-                // entrance transitions that the initial settle could not see.
-                self.eval(page, SETTLE_JS.into()).await?;
             }
         }
+        settle().await?;
         if opts.wait_ms > 0 {
             tokio::time::sleep(Duration::from_millis(opts.wait_ms)).await;
-            self.eval(page, SETTLE_JS.into()).await?;
+            settle().await?;
+        }
+
+        // Resolve final geometry before computing any redaction or overlay boxes.
+        let mut doc_h = v.height;
+        let mut beyond = false;
+        if matches!(opts.mode, CaptureMode::FullPage) {
+            doc_h = self.eval_u32(page, DOC_HEIGHT_JS).await?.max(v.height);
+            beyond = doc_h as f64 * v.scale > 16_000.0;
+            if !beyond && doc_h != v.height {
+                page.execute(
+                    SetDeviceMetricsOverrideParams::builder()
+                        .width(v.width as i64)
+                        .height(doc_h as i64)
+                        .device_scale_factor(v.scale)
+                        .mobile(v.mobile)
+                        .build()
+                        .map_err(|e| anyhow!(e))?,
+                )
+                .await?;
+                settle().await?;
+            }
         }
 
         // Masks run before overlays so annotations can point at redacted boxes
@@ -731,42 +762,13 @@ impl Session {
                 v.scale,
                 page.screenshot(screenshot_params().build()).await?,
             ),
-            CaptureMode::FullPage => {
-                let doc_h = self
-                    .eval_u32(page, DOC_HEIGHT_JS)
-                    .await
-                    .unwrap_or(v.height)
-                    .max(v.height);
-                if doc_h as f64 * v.scale <= 16_000.0 {
-                    // Retina full page: grow the viewport to the whole document so the
-                    // scale factor still applies (CDP's captureBeyondViewport renders at 1x).
-                    page.execute(
-                        SetDeviceMetricsOverrideParams::builder()
-                            .width(v.width as i64)
-                            .height(doc_h as i64)
-                            .device_scale_factor(v.scale)
-                            .mobile(v.mobile)
-                            .build()
-                            .map_err(|e| anyhow!(e))?,
-                    )
-                    .await?;
-                    self.eval(page, SETTLE_JS.into()).await?;
-                    (
-                        v.width,
-                        doc_h,
-                        v.scale,
-                        page.screenshot(screenshot_params().build()).await?,
-                    )
-                } else {
-                    (
-                        v.width,
-                        doc_h,
-                        1.0,
-                        page.screenshot(screenshot_params().full_page(true).build())
-                            .await?,
-                    )
-                }
-            }
+            CaptureMode::FullPage => (
+                v.width,
+                doc_h,
+                if beyond { 1.0 } else { v.scale },
+                page.screenshot(screenshot_params().full_page(beyond).build())
+                    .await?,
+            ),
             CaptureMode::Element { selector, padding } => {
                 let value = self.eval(page, element_bounds_js(selector)).await?;
                 let bounds: ElementBounds = serde_json::from_value(value)
@@ -960,52 +962,60 @@ fn find_chrome() -> Option<PathBuf> {
     CANDIDATES.iter().map(PathBuf::from).find(|p| p.exists())
 }
 
-/// Fonts loaded, near-viewport images loaded (3s cap each), two frames painted,
-/// then any running finite animations/transitions — entrance fade-ins — allowed
-/// to finish (3s cap; infinite loops are skipped, they never settle). Off-screen
-/// images are ignored: they don't appear in the capture, and lazy-loaded ones
-/// would stall the wait forever. Full-page captures grow the viewport to the
-/// whole document before the final settle, so everything counts as near there.
+/// Let scroll and intersection callbacks run before checking resources.
+/// Static pages need no extra paint cycle. Only fast previews advance time.
 const SETTLE_JS: &str = r#"(async () => {
-  if (document.fonts) { try { await document.fonts.ready; } catch {} }
-  const near = (img) => {
+  const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await frames();
+  if (document.fonts) await document.fonts.ready;
+  const near = img => {
     const r = img.getBoundingClientRect();
     return r.top < innerHeight * 1.5 && r.bottom > -innerHeight * 0.5;
   };
-  await Promise.all(Array.from(document.images)
-    .filter(img => !img.complete && near(img))
-    .map(img => new Promise(r => {
-      img.addEventListener('load', r, { once: true });
-      img.addEventListener('error', r, { once: true });
-      setTimeout(r, 3000);
+  const loading = Array.from(document.images).filter(img => !img.complete && near(img));
+  if (loading.length) {
+    await Promise.all(loading.map(img => new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        img.removeEventListener("load", done);
+        img.removeEventListener("error", done);
+        resolve();
+      };
+      const timer = setTimeout(done, 3000);
+      img.addEventListener("load", done);
+      img.addEventListener("error", done);
     })));
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await frames();
+  }
   const finite = document.getAnimations().filter(a => {
     try {
       return a.playState === 'running' && a.effect.getTiming().iterations !== Infinity;
     } catch { return false; }
   });
+  if (!finite.length) return;
+  if (FAST_MODE) {
+    for (const a of finite) { try { a.finish(); } catch {} }
+  }
   await Promise.race([
     Promise.all(finite.map(a => a.finished.catch(() => {}))),
     new Promise(r => setTimeout(r, 3000)),
   ]);
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await frames();
 })()"#;
 
-/// Step-scroll to the bottom so IntersectionObserver lazy-loading fires, then back to top.
+/// Visit each viewport for a paint and an IntersectionObserver delivery.
+/// Recheck the document height on every step as lazy content can extend it.
 const SCROLL_JS: &str = r#"(async () => {
   const height = () => Math.max(
     document.body?.scrollHeight ?? 0,
     document.documentElement.scrollHeight
   );
-  const step = Math.max(200, window.innerHeight);
-  for (let y = 0, guard = 0; y < height() && guard < 500; y += step, guard++) {
-    window.scrollTo(0, y);
-    await new Promise(r => setTimeout(r, 60));
+  const step = Math.max(1, window.innerHeight);
+  for (let y = step, guard = 0; y < height() && guard < 500; y += step, guard++) {
+    window.scrollTo({top: y, left: 0, behavior: "instant"});
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   }
-  window.scrollTo(0, 0);
-  await new Promise(r => setTimeout(r, 150));
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  window.scrollTo({top: 0, left: 0, behavior: "instant"});
 })()"#;
 
 const DOC_HEIGHT_JS: &str = r#"Math.max(
@@ -1046,8 +1056,7 @@ fn wait_and_scroll_js(selector: &str, budget_ms: u64) -> String {
     if (Date.now() >= deadline) throw new Error("selector never appeared: " + selector);
     await new Promise(r => setTimeout(r, 100));
   }}
-  element.scrollIntoView({{ block: "center", inline: "center" }});
-  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  element.scrollIntoView({{ block: "center", inline: "center", behavior: "instant" }});
 }})()"#
     )
 }
@@ -1735,6 +1744,7 @@ mod tests {
             viewport: Viewport::desktop(),
             mode: CaptureMode::Viewport,
             color_scheme: ColorScheme::System,
+            fast: false,
             wait_ms: 0,
             wait_for: None,
             timeout: Duration::from_secs(3),
@@ -1772,6 +1782,7 @@ mod tests {
             viewport: Viewport::desktop(),
             mode: CaptureMode::Viewport,
             color_scheme: ColorScheme::System,
+            fast: false,
             wait_ms: 0,
             wait_for: None,
             timeout: Duration::from_secs(3),
@@ -1895,6 +1906,11 @@ mod tests {
             png_dimensions(&tokio::fs::read(&one_x_path).await?),
             (141, 81)
         );
+
+        let mut fast = element_opts(viewport, ".capture-target", 10, Format::Png);
+        fast.fast = true;
+        let preview = session.capture(url.as_str(), &fast).await?;
+        assert_eq!(preview.data, tokio::fs::read(&one_x_path).await?);
 
         let two_x_viewport = Viewport {
             scale: 2.0,
@@ -2240,6 +2256,7 @@ mod tests {
             viewport: Viewport::desktop(),
             mode: CaptureMode::Viewport,
             color_scheme: ColorScheme::System,
+            fast: false,
             wait_ms: 0,
             wait_for: None,
             timeout: Duration::from_secs(3),
@@ -2264,6 +2281,7 @@ mod tests {
             viewport,
             mode: CaptureMode::Viewport,
             color_scheme: ColorScheme::System,
+            fast: false,
             wait_ms: 0,
             wait_for: None,
             timeout: Duration::from_secs(4),
@@ -2283,6 +2301,7 @@ mod tests {
             viewport,
             mode,
             color_scheme: ColorScheme::System,
+            fast: false,
             wait_ms: 0,
             wait_for: None,
             timeout: Duration::from_secs(4),
@@ -2408,6 +2427,7 @@ mod tests {
                 padding,
             },
             color_scheme: ColorScheme::System,
+            fast: false,
             wait_ms: 0,
             wait_for: None,
             timeout: Duration::from_secs(3),
@@ -2427,6 +2447,7 @@ mod tests {
             viewport,
             mode,
             color_scheme,
+            fast: false,
             wait_ms: 0,
             wait_for: None,
             timeout: Duration::from_secs(5),

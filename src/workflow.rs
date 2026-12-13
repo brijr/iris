@@ -13,6 +13,9 @@ pub struct Recipe {
     pub url: String,
     /// Viewport as WxH or desktop, iphone, or ipad. Defaults to desktop.
     pub size: Option<String>,
+    /// Finish finite animations and default to 1x for quick previews.
+    #[serde(default)]
+    pub fast: bool,
     /// Device scale factor overriding the viewport preset.
     pub scale: Option<f64>,
     /// Capture the full page height. Conflicts with selector.

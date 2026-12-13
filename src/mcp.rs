@@ -67,6 +67,9 @@ pub struct CaptureRequest {
     dim: bool,
     /// Capture with a saved session (`iris login --session NAME <url>`).
     session: Option<String>,
+    /// Finish finite animations immediately and default to 1x for quick previews.
+    #[serde(default)]
+    fast: bool,
     /// Device scale factor overriding the viewport preset.
     scale: Option<f64>,
     /// Per-page timeout in seconds. Defaults to 30.
@@ -191,6 +194,7 @@ impl From<crate::workflow::Recipe> for CaptureRequest {
             url: recipe.url,
             selector: recipe.selector,
             padding: recipe.padding,
+            fast: recipe.fast,
             full_page: recipe.full,
             size: recipe.size,
             dark: false,
@@ -250,7 +254,10 @@ impl CaptureRequest {
             CaptureMode::Viewport
         };
 
-        let viewport = parse_viewport(self.size.as_deref().unwrap_or("desktop"), self.scale)?;
+        let viewport = parse_viewport(
+            self.size.as_deref().unwrap_or("desktop"),
+            self.scale.or(self.fast.then_some(1.0)),
+        )?;
         let timeout_seconds = self.timeout_seconds.unwrap_or(30);
         if timeout_seconds == 0 {
             bail!("timeout_seconds must be greater than zero");
@@ -398,6 +405,7 @@ impl CaptureRequest {
                 viewport,
                 mode,
                 color_scheme,
+                fast: self.fast,
                 wait_ms: self.wait_ms,
                 wait_for,
                 timeout: Duration::from_secs(timeout_seconds),
@@ -674,6 +682,7 @@ mod tests {
             url: url.into(),
             selector: None,
             padding: None,
+            fast: false,
             full_page: false,
             size: None,
             dark: false,
@@ -703,6 +712,18 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<StepRequest>(json).is_err());
         }
+    }
+
+    #[test]
+    fn fast_defaults_to_one_but_respects_explicit_scale() {
+        let mut fast = request("example.com");
+        fast.fast = true;
+        fast.size = Some("iphone".into());
+        assert_eq!(fast.prepare().unwrap().opts.viewport.scale, 1.0);
+        let mut scaled = request("example.com");
+        scaled.fast = true;
+        scaled.scale = Some(2.5);
+        assert_eq!(scaled.prepare().unwrap().opts.viewport.scale, 2.5);
     }
 
     #[test]
@@ -990,6 +1011,7 @@ output: shots/all.png
             url: "example.com".into(),
             selector: Some("#main".into()),
             padding: Some(10),
+            fast: false,
             full_page: false,
             size: Some("800x600".into()),
             dark: false,

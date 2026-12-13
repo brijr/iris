@@ -79,7 +79,7 @@ struct CaptureArgs {
             "urls", "out", "size", "full", "selector", "padding", "dark", "light",
             "color_scheme", "format", "wait", "wait_for", "click", "fill", "hover",
             "press", "mask", "mask_blur", "mask_patterns", "point", "highlight",
-            "dim", "scale", "session",
+            "dim", "scale", "session", "fast",
         ]
     )]
     workflow: Vec<PathBuf>,
@@ -175,6 +175,10 @@ struct CaptureArgs {
     #[arg(long)]
     dim: bool,
 
+    /// Finish finite animations immediately and default to 1x for quick previews
+    #[arg(long)]
+    fast: bool,
+
     /// Device scale factor (overrides the preset's)
     #[arg(long, value_name = "N")]
     scale: Option<f64>,
@@ -232,7 +236,7 @@ async fn run_capture(cli: CaptureArgs) -> Result<()> {
         return run_workflows(cli).await;
     }
     let urls = collect_urls(&cli.urls)?;
-    let viewport = parse_viewport(&cli.size, cli.scale)?;
+    let viewport = parse_viewport(&cli.size, cli.scale.or(cli.fast.then_some(1.0)))?;
     let mode = capture_mode(&cli);
     let flag_format = cli.format.as_deref().and_then(Format::from_ext);
     let (targets, format) = resolve_outputs(&urls, cli.out.as_deref(), flag_format).await?;
@@ -246,6 +250,7 @@ async fn run_capture(cli: CaptureArgs) -> Result<()> {
         viewport,
         mode: mode.clone(),
         color_scheme,
+        fast: cli.fast,
         wait_ms: cli.wait,
         wait_for: cli.wait_for,
         timeout: Duration::from_secs(cli.timeout.max(1)),
@@ -466,6 +471,8 @@ fn workflow_plan(capture: &mcp::PreparedCapture) -> Result<String> {
         "url": capture.url.as_str(),
         "output": capture.output.as_ref().map(|path| capture::absolute_output(path)),
         "mode": mode.name(),
+        "fast": capture.opts.fast,
+        "scale": capture.opts.viewport.scale,
         "selector": mode.selector(),
         "padding": mode.padding(),
         "color_scheme": capture.opts.color_scheme.name(),
