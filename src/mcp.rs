@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::engine::Engine;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -9,13 +10,11 @@ use clap::Args;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{Mutex, Semaphore};
 
 use crate::capture::{
-    CaptureMode, CapturedImage, Format, Opts, Session, Viewport, error_report, normalize_url,
-    parse_viewport, success_report,
+    CaptureMode, Format, Opts, error_report, normalize_url, parse_viewport, success_report,
 };
 
 #[derive(Debug, Args)]
@@ -92,7 +91,7 @@ pub struct AnnotationRequest {
 
 /// Forced color scheme. `system` applies no override; `dark: true` stays as a
 /// back-compat shorthand for `dark` and conflicts with this field.
-#[derive(Clone, Copy, Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ColorSchemeRequest {
     Light,
@@ -111,7 +110,7 @@ impl ColorSchemeRequest {
 }
 
 /// Opt-in sensitive-data detector for masking.
-#[derive(Clone, Copy, Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RedactPattern {
     Email,
@@ -132,7 +131,7 @@ impl RedactPattern {
 }
 
 /// One pre-capture interaction. Array order is the execution order.
-#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum StepRequest {
     Click {
@@ -163,7 +162,7 @@ pub enum StepRequest {
     },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ImageFormat {
     Png,
@@ -232,6 +231,34 @@ impl From<crate::workflow::Recipe> for CaptureRequest {
 }
 
 impl CaptureRequest {
+    pub(crate) fn for_check(c: &crate::check::Case) -> Self {
+        Self {
+            url: c.url.clone(),
+            selector: None,
+            padding: None,
+            full_page: false,
+            size: c.size.clone(),
+            responsive: c.responsive,
+            dark: false,
+            color_scheme: c.color_scheme,
+            format: None,
+            wait_ms: 0,
+            wait_for: None,
+            steps: Some(c.steps.clone()),
+            redact: Some(c.mask.clone()),
+            mask_blur_px: None,
+            redact_patterns: None,
+            annotations: None,
+            highlight: None,
+            dim: false,
+            session: None,
+            fast: false,
+            scale: Some(1.),
+            timeout_seconds: Some(c.timeout_seconds),
+            output: None,
+        }
+    }
+
     pub(crate) fn prepare_batch(self) -> Result<Vec<PreparedCapture>> {
         if !self.responsive {
             return Ok(vec![self.prepare()?]);
@@ -450,96 +477,14 @@ impl CaptureRequest {
     }
 }
 
-struct McpState {
-    chrome: Option<PathBuf>,
-    sessions: Mutex<std::collections::HashMap<String, Arc<Session>>>,
-    permits: Semaphore,
-}
-
-/// Cache key for the default temp-profile session.
-const DEFAULT_SESSION: &str = "";
-
-impl McpState {
-    fn new(chrome: Option<PathBuf>) -> Self {
-        Self {
-            chrome,
-            sessions: Mutex::new(std::collections::HashMap::new()),
-            permits: Semaphore::new(4),
-        }
-    }
-
-    async fn session(&self, name: Option<&str>) -> Result<Arc<Session>> {
-        let key = name.unwrap_or(DEFAULT_SESSION).to_owned();
-        let mut sessions = self.sessions.lock().await;
-        if sessions
-            .get(&key)
-            .is_some_and(|session| !session.is_healthy())
-        {
-            sessions.remove(&key);
-        }
-        if let Some(session) = sessions.get(&key) {
-            return Ok(Arc::clone(session));
-        }
-        let launched = if key.is_empty() {
-            Arc::new(
-                Session::launch(self.chrome.clone(), Viewport::desktop())
-                    .await?
-                    .mcp_server(),
-            )
-        } else {
-            let dir = crate::capture::resolve_session_dir(&key)?;
-            Arc::new(
-                Session::launch_with_profile(self.chrome.clone(), Viewport::desktop(), dir).await?,
-            )
-        };
-        sessions.insert(key, Arc::clone(&launched));
-        Ok(launched)
-    }
-
-    async fn capture(
-        &self,
-        session_name: Option<&str>,
-        url: &str,
-        opts: &Opts,
-    ) -> Result<CapturedImage> {
-        let _permit = self
-            .permits
-            .acquire()
-            .await
-            .map_err(|_| anyhow!("capture queue closed"))?;
-        let session = self.session(session_name).await?;
-        let result = session.capture(url, opts).await;
-        if result.is_err() && !session.is_healthy() {
-            let mut current = self.sessions.lock().await;
-            let key = session_name.unwrap_or(DEFAULT_SESSION);
-            if current
-                .get(key)
-                .is_some_and(|candidate| Arc::ptr_eq(candidate, &session))
-            {
-                current.remove(key);
-            }
-        }
-        result
-    }
-
-    async fn close(&self) {
-        let sessions = std::mem::take(&mut *self.sessions.lock().await);
-        for (_, session) in sessions {
-            if let Ok(session) = Arc::try_unwrap(session) {
-                session.close().await;
-            }
-        }
-    }
-}
-
 #[derive(Clone)]
 struct IrisServer {
-    state: Arc<McpState>,
+    state: Arc<Engine>,
     tool_router: ToolRouter<Self>,
 }
 
 impl IrisServer {
-    fn new(state: Arc<McpState>) -> Self {
+    fn new(state: Arc<Engine>) -> Self {
         Self {
             state,
             tool_router: Self::tool_router(),
@@ -638,6 +583,48 @@ impl IrisServer {
 
 #[tool_router(router = tool_router)]
 impl IrisServer {
+    /// Check a rendered page after UI edits. Report horizontal overflow and optional visible or inside CSS targets. Set responsive for three views. Inspect findings and rerun after a fix.
+    #[tool(
+        name = "check",
+        annotations(
+            title = "Check rendered layout",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn check(
+        &self,
+        Parameters(request): Parameters<crate::check::Request>,
+    ) -> CallToolResult {
+        match crate::check::run(
+            &self.state,
+            vec![request.page],
+            request.comparison,
+            None,
+            true,
+        )
+        .await
+        {
+            Ok(output) => {
+                let mut content = vec![ContentBlock::text(output.summary)];
+                for (title, bytes) in output.images {
+                    content.push(ContentBlock::text(title));
+                    content.push(ContentBlock::image(BASE64.encode(bytes), "image/png"));
+                }
+                let mut result = if output.code == 2 {
+                    CallToolResult::error(content)
+                } else {
+                    CallToolResult::success(content)
+                };
+                result.structured_content = Some(output.report);
+                result
+            }
+            Err(e) => simple_error(e.to_string()),
+        }
+    }
+
     /// Capture a live page or its first matching element, optionally at three responsive sizes.
     #[tool(
         name = "capture",
@@ -660,7 +647,7 @@ impl ServerHandler for IrisServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("iris", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Iris is a camera for coding agents. Use capture for one page or element. Set responsive to true for desktop, iPad and iPhone. Images return inline and files are saved only when output is provided.",
+                "Use check to verify rendered UI after editing, then repeat after fixes. Use capture for one page or element. Set responsive to true for desktop, iPad and iPhone. Images return inline and files are saved only when output is provided.",
             )
     }
 }
@@ -684,7 +671,7 @@ fn report_error(prepared: &PreparedCapture, message: String) -> CallToolResult {
 }
 
 pub async fn run(args: McpArgs) -> Result<()> {
-    let state = Arc::new(McpState::new(args.chrome));
+    let state = Arc::new(Engine::new(args.chrome));
     let service = IrisServer::new(Arc::clone(&state))
         .serve(rmcp::transport::stdio())
         .await
@@ -1132,11 +1119,12 @@ output: shots/all.png
     }
 
     #[test]
-    fn server_advertises_one_focused_capture_tool() {
-        let server = IrisServer::new(Arc::new(McpState::new(None)));
+    fn server_advertises_capture_and_check() {
+        let server = IrisServer::new(Arc::new(Engine::new(None)));
         let tools = server.tool_router.list_all();
-        assert_eq!(tools.len(), 1);
-        let tool = &tools[0];
+        assert_eq!(tools.len(), 2);
+        assert!(tools.iter().any(|t| t.name == "check"));
+        let tool = tools.iter().find(|t| t.name == "capture").unwrap();
         assert_eq!(tool.name, "capture");
         assert_eq!(
             tool.input_schema
@@ -1159,7 +1147,7 @@ output: shots/all.png
             .canonicalize()?;
         let url = url::Url::from_file_path(fixture)
             .map_err(|_| anyhow!("fixture path is not a file URL"))?;
-        let state = Arc::new(McpState::new(None));
+        let state = Arc::new(Engine::new(None));
         let server = IrisServer::new(Arc::clone(&state));
 
         let mut capture = request(url.as_str());

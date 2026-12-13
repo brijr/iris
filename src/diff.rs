@@ -46,7 +46,7 @@ struct Report {
     output: Option<PathBuf>,
 }
 
-fn check_area(w: u32, h: u32) -> Result<()> {
+pub(crate) fn check_area(w: u32, h: u32) -> Result<()> {
     ensure!(
         u64::from(w) * u64::from(h) <= 64_000_000,
         "image comparison exceeds 64 megapixels"
@@ -54,13 +54,17 @@ fn check_area(w: u32, h: u32) -> Result<()> {
     Ok(())
 }
 
-fn read(path: &Path) -> Result<RgbaImage> {
+pub(crate) fn read(path: &Path) -> Result<RgbaImage> {
     let decoder = ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()?;
     let (w, h) = image::ImageDecoder::dimensions(&decoder);
     check_area(w, h)?;
     Ok(image::DynamicImage::from_decoder(decoder)?.into_rgba8())
+}
+
+pub(crate) fn differs(a: &Rgba<u8>, b: &Rgba<u8>, threshold: u8) -> bool {
+    a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > threshold)
 }
 
 fn compare(args: &Diff) -> Result<Report> {
@@ -100,12 +104,7 @@ fn compare(args: &Diff) -> Result<Report> {
                 (None, None) => continue,
                 (Some(_), None) => Some([42, 95, 240, 255]),
                 (None, Some(_)) => Some([255, 149, 0, 255]),
-                (Some(a), Some(b)) => {
-                    a.0.iter()
-                        .zip(b.0)
-                        .any(|(a, b)| a.abs_diff(b) > args.threshold)
-                        .then_some([231, 25, 78, 255])
-                }
+                (Some(a), Some(b)) => differs(a, b, args.threshold).then_some([231, 25, 78, 255]),
             };
             total += 1;
             if color.is_some() {

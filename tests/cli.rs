@@ -178,7 +178,7 @@ fn json_batch_reports_success_and_failure_on_stdout() {
 }
 
 #[test]
-fn mcp_stdio_lists_one_tool_and_returns_an_inline_capture() {
+fn mcp_stdio_lists_both_tools_and_returns_an_inline_capture() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/precise-capture.html")
         .canonicalize()
@@ -234,8 +234,10 @@ fn mcp_stdio_lists_one_tool_and_returns_an_inline_capture() {
     );
     let listed = receive_response(&receiver, 2, Duration::from_secs(5));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0]["name"], "capture");
+    assert_eq!(tools.len(), 2);
+    for name in ["check", "capture"] {
+        assert!(tools.iter().any(|t| t["name"] == name));
+    }
 
     send_message(
         &mut stdin,
@@ -309,6 +311,37 @@ fn mcp_stdio_lists_one_tool_and_returns_an_inline_capture() {
             .unwrap();
         assert_eq!(png_dimensions(&png), (w, h));
     }
+
+    let demo = url::Url::from_file_path(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/pricing.html"),
+    )
+    .unwrap();
+    send_message(
+        &mut stdin,
+        serde_json::json!({
+            "jsonrpc":"2.0","id":5,"method":"tools/call",
+            "params":{"name":"check","arguments":{"url":demo.as_str(),"responsive":true,"inside":["button"]}}
+        }),
+    );
+    let checked = receive_response(&receiver, 5, Duration::from_secs(25));
+    let result = &checked["result"];
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["structuredContent"]["exit"], 1);
+    assert_eq!(result["structuredContent"]["views"][2]["overflow_px"], 24);
+    let crops: Vec<_> = result["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "image")
+        .collect();
+    assert_eq!(crops.len(), 1);
+    assert!(
+        base64::engine::general_purpose::STANDARD
+            .decode(crops[0]["data"].as_str().unwrap())
+            .unwrap()
+            .len()
+            <= 250 * 1024
+    );
 
     drop(stdin);
     let deadline = Instant::now() + Duration::from_secs(10);

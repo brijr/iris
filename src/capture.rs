@@ -84,7 +84,7 @@ pub fn validate_session_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn data_root() -> Result<PathBuf> {
+pub(crate) fn data_root() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -536,6 +536,22 @@ struct Standby {
     isolated: bool,
 }
 
+// A deadline or dropped MCP request must also close its isolated tabs.
+struct CheckContext(std::sync::Weak<Browser>, Option<BrowserContextId>);
+impl Drop for CheckContext {
+    fn drop(&mut self) {
+        if let (Some(browser), Some(id), Ok(runtime)) = (
+            self.0.upgrade(),
+            self.1.take(),
+            tokio::runtime::Handle::try_current(),
+        ) {
+            runtime.spawn(async move {
+                let _ = browser.dispose_browser_context(id).await;
+            });
+        }
+    }
+}
+
 pub struct Session {
     browser: Arc<Browser>,
     standby: Option<Standby>,
@@ -546,6 +562,7 @@ pub struct Session {
     profile_dir: ProfileDir,
     /// Browser's real UA with "HeadlessChrome" scrubbed, so sites don't serve degraded pages.
     user_agent: Option<String>,
+    version: String,
 }
 
 impl Session {
@@ -607,7 +624,10 @@ impl Session {
                 config = config.arg("--disable-frame-rate-limit");
             }
         }
-        if let Some(path) = chrome.or_else(find_chrome) {
+        if let Some(path) = chrome
+            .or_else(|| std::env::var_os("CHROME").map(PathBuf::from))
+            .or_else(find_chrome)
+        {
             config = config.chrome_executable(path);
         }
         let config = config.build().map_err(|e| anyhow!(e))?;
@@ -625,11 +645,9 @@ impl Session {
                 }
             }
         });
-        let user_agent = browser
-            .version()
-            .await
-            .ok()
-            .map(|v| v.user_agent.replace("HeadlessChrome", "Chrome"));
+        let info = browser.version().await.ok();
+        let version = info.as_ref().map(|v| v.product.clone()).unwrap_or_default();
+        let user_agent = info.map(|v| v.user_agent.replace("HeadlessChrome", "Chrome"));
         Ok(Self {
             browser: Arc::new(browser),
             standby: None,
@@ -637,6 +655,7 @@ impl Session {
             handler,
             profile_dir,
             user_agent,
+            version,
         })
     }
 
@@ -714,7 +733,7 @@ impl Session {
             if activate {
                 page.bring_to_front().await?;
             }
-            self.pipeline(&page, url, opts).await
+            self.pipeline(&page, url, opts, None).await
         })
         .await
         .map_err(|_| anyhow!("timed out after {}s", opts.timeout.as_secs()))
@@ -729,11 +748,42 @@ impl Session {
         result
     }
 
+    pub fn browser_version(&self) -> &str {
+        &self.version
+    }
     pub fn is_healthy(&self) -> bool {
         !self.handler.is_finished()
     }
 
-    async fn pipeline(&self, page: &Page, url: &str, opts: &Opts) -> Result<CapturedImage> {
+    /// Checks always have an isolated storage partition, including MCP replays.
+    pub async fn inspect(
+        &self,
+        url: &str,
+        opts: &Opts,
+        probe: &mut crate::check::Probe,
+    ) -> Result<CapturedImage> {
+        let id = self
+            .browser
+            .create_browser_context(Default::default())
+            .await?;
+        let mut guard = CheckContext(Arc::downgrade(&self.browser), Some(id.clone()));
+        let mut target = CreateTargetParams::new("about:blank");
+        target.browser_context_id = Some(id.clone());
+        let page = self.browser.new_page(target).await?;
+        probe.mark("open");
+        let result = self.pipeline(&page, url, opts, Some(probe)).await;
+        self.browser.dispose_browser_context(id).await?;
+        guard.1 = None;
+        result
+    }
+
+    async fn pipeline(
+        &self,
+        page: &Page,
+        url: &str,
+        opts: &Opts,
+        mut probe: Option<&mut crate::check::Probe>,
+    ) -> Result<CapturedImage> {
         let started = std::time::Instant::now();
         let v = opts.viewport;
         page.execute(
@@ -775,7 +825,17 @@ impl Session {
         }
 
         page.goto(url).await?;
-        page.wait_for_navigation().await?;
+        let request = page.wait_for_navigation_response().await?;
+        if let Some(p) = probe.as_deref_mut() {
+            if request
+                .as_ref()
+                .and_then(|r| r.response.as_ref())
+                .is_some_and(|r| r.status >= 400)
+            {
+                bail!("http_error");
+            }
+            p.mark("navigate");
+        }
 
         let settle = |after_scroll: bool| {
             self.eval(
@@ -820,7 +880,10 @@ impl Session {
                     continue;
                 }
                 let value = self
-                    .eval(page, interaction_js(step, index, budget.as_millis() as u64))
+                    .eval(
+                        page,
+                        interaction_js(step, index, budget.as_millis() as u64, probe.is_some()),
+                    )
                     .await?;
                 if matches!(step, InteractionStep::Hover { .. }) {
                     let [x, y]: [f64; 2] = serde_json::from_value(value)?;
@@ -829,6 +892,9 @@ impl Session {
                         .with_context(|| format!("step {} (hover)", index + 1))?;
                 }
             }
+        }
+        if let Some(p) = probe.as_deref_mut() {
+            p.mark("interact");
         }
         // Settle once at the final scroll position. A full-page traversal also
         // needs a stable initial height before deciding how far to scroll.
@@ -864,6 +930,12 @@ impl Session {
             beyond = doc_h as f64 * v.scale > 16_000.0;
         }
 
+        if let Some(p) = probe.as_deref_mut() {
+            p.mark("settle");
+            let data = self.eval(page, p.script(true)?).await?;
+            p.observe(data)?;
+            p.mark("measure");
+        }
         // Masks run before overlays so annotations can point at redacted boxes
         // without leaking their text. Both are plain DOM nodes; the tab closes
         // after capture, so no cleanup is needed.
@@ -950,6 +1022,12 @@ impl Session {
             }
         };
 
+        if let Some(p) = probe {
+            p.mark("screenshot");
+            let after = self.eval(page, p.script(false)?).await?;
+            p.validate(after)?;
+            p.mark("recheck");
+        }
         let bytes = data.len() as u64;
         Ok(CapturedImage {
             shot: Shot {
@@ -1017,7 +1095,17 @@ impl Session {
             standby.worker.abort();
             let _ = standby.worker.await;
         }
-        let mut browser = Arc::try_unwrap(self.browser).expect("standby worker stopped");
+        let browser = self.browser;
+        // A cancelled check can still be disposing its context.
+        for _ in 0..100 {
+            if Arc::strong_count(&browser) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let Ok(mut browser) = Arc::try_unwrap(browser) else {
+            return;
+        };
         let _ = tokio::time::timeout(Duration::from_secs(3), browser.close()).await;
         if tokio::time::timeout(Duration::from_secs(3), browser.wait())
             .await
@@ -1278,7 +1366,7 @@ fn element_bounds_js(selector: &str) -> String {
 /// Build the in-page script for one interaction step. Each script polls for its
 /// target inside the remaining budget and throws a step-indexed error, which
 /// `eval` surfaces instead of a generic timeout.
-fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64) -> String {
+fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64, check: bool) -> String {
     let label = format!("step {} ({})", index + 1, step.kind());
     let label = serde_json::to_string(&label).expect("step label is serializable");
     let prelude = format!(
@@ -1322,6 +1410,10 @@ fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64) -> Strin
   }}
   element.scrollIntoView({{ block: "center", inline: "center" }});
   await frames();
+  if ({check} && (!element.matches('summary,[aria-expanded],[aria-haspopup],[popovertarget]') ||
+      element.closest('a[href]') || (element.form && ['submit','reset','image'].includes(element.type)))) {{
+    throw new Error('unsafe_open_target');
+  }}
   element.click();
 }})()"##
             )
@@ -1854,6 +1946,7 @@ mod tests {
             },
             1,
             2500,
+            false,
         );
         assert!(click.contains(r#"const label = "step 2 (click)""#));
         assert!(click.contains("Date.now() + 2500"));
@@ -1867,6 +1960,7 @@ mod tests {
             },
             0,
             1000,
+            false,
         );
         assert!(fill.contains(r#"const label = "step 1 (fill)""#));
         assert!(fill.contains("getOwnPropertyDescriptor"));
@@ -1878,6 +1972,7 @@ mod tests {
             },
             2,
             1000,
+            false,
         );
         assert!(hover.contains(r#"const label = "step 3 (hover)""#));
         assert!(hover.contains("rect.left + rect.width / 2"));
@@ -1888,6 +1983,7 @@ mod tests {
             },
             4,
             1000,
+            false,
         );
         assert!(wait.contains(r#"const label = "step 5 (wait_for)""#));
         assert!(wait.contains("target never appeared"));

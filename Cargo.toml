@@ -1,9 +1,9 @@
 [package]
 name = "iris-screenshot"
-version = "0.5.0"
+version = "0.6.0-beta.1"
 edition = "2024"
 rust-version = "1.88"
-description = "Website screenshots for coding agents with a CLI, visual diffs, and an MCP server"
+description = "Website screenshots, layout checks and visual comparisons for coding agents over CLI and MCP"
 license = "MIT"
 homepage = "https://iris.bridger.to"
 repository = "https://github.com/brijr/iris"
@@ -16,6 +16,7 @@ name = "iris"
 path = "src/main.rs"
 
 [dependencies]
+sha2 = "0.11"
 anyhow = "1"
 base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
