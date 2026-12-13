@@ -13,6 +13,9 @@ pub struct Recipe {
     pub url: String,
     /// Viewport as WxH or desktop, iphone, or ipad. Defaults to desktop.
     pub size: Option<String>,
+    /// Expand to three preset sizes, adding the size name to each output.
+    #[serde(default)]
+    pub responsive: bool,
     /// Finish finite animations and default to 1x for quick previews.
     #[serde(default)]
     pub fast: bool,

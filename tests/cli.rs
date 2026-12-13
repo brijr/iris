@@ -275,6 +275,41 @@ fn mcp_stdio_lists_one_tool_and_returns_an_inline_capture() {
         .unwrap();
     assert_eq!(png_dimensions(&bytes), (141, 81));
 
+    send_message(
+        &mut stdin,
+        serde_json::json!({
+            "jsonrpc":"2.0", "id":4, "method":"tools/call",
+            "params":{"name":"capture", "arguments":{
+                "url":url.as_str(), "responsive":true, "fast":true
+            }}
+        }),
+    );
+    let batch = receive_response(&receiver, 4, Duration::from_secs(20));
+    let result = &batch["result"];
+    assert_eq!(result["isError"], false);
+    let reports = result["structuredContent"]["captures"].as_array().unwrap();
+    let images: Vec<_> = result["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["type"] == "image")
+        .collect();
+    assert_eq!((reports.len(), images.len()), (3, 3));
+    for (i, (name, w, h)) in [
+        ("desktop", 1440, 900),
+        ("ipad", 1024, 1366),
+        ("iphone", 390, 844),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(reports[i]["size"], name);
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(images[i]["data"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(png_dimensions(&png), (w, h));
+    }
+
     drop(stdin);
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {

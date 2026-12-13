@@ -1,10 +1,12 @@
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::{
     MediaFeature, SetDeviceMetricsOverrideParams, SetEmulatedMediaParams,
     SetUserAgentOverrideParams,
@@ -250,7 +252,7 @@ impl ColorScheme {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Opts {
     pub viewport: Viewport,
     pub mode: CaptureMode,
@@ -487,8 +489,56 @@ struct ClipRect {
     height: f64,
 }
 
+/// A blank tab is consumed once. A socket client also owns a fresh browser
+/// context, so cookies and storage never flow between requests.
+struct Blank {
+    page: Page,
+    context: Option<BrowserContextId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabKind {
+    Primary,
+    SeparateWindow,
+    Background,
+    Isolated,
+}
+
+impl Blank {
+    async fn open(browser: &Browser, kind: TabKind) -> Result<Self> {
+        let mut target = CreateTargetParams::new("about:blank");
+        let context = if kind == TabKind::Isolated {
+            let id = browser.create_browser_context(Default::default()).await?;
+            target.browser_context_id = Some(id.clone());
+            Some(id)
+        } else {
+            target.new_window = Some(kind == TabKind::SeparateWindow);
+            target.background = Some(kind == TabKind::Background);
+            None
+        };
+        match browser.new_page(target).await {
+            Ok(page) => Ok(Self { page, context }),
+            Err(error) => {
+                if let Some(id) = context {
+                    let _ = browser.dispose_browser_context(id).await;
+                }
+                Err(error.into())
+            }
+        }
+    }
+}
+
+type PreparedTab = (Result<Blank>, tokio::sync::oneshot::Sender<()>);
+
+struct Standby {
+    ready: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<PreparedTab>>,
+    worker: JoinHandle<()>,
+    isolated: bool,
+}
+
 pub struct Session {
-    browser: Browser,
+    browser: Arc<Browser>,
+    standby: Option<Standby>,
     primary_window: tokio::sync::Mutex<()>,
     handler: JoinHandle<()>,
     // Declared after Browser so fallback field-drop cleanup happens after
@@ -550,7 +600,12 @@ impl Session {
             config = config.with_head();
         } else {
             // The pipeline sets the requested metrics before navigation.
-            config = config.viewport(None);
+            config = config.viewport(None).arg("about:blank");
+            // Opt-in for preview servers. Keep normal Chrome frame timing
+            // for animation-sensitive captures and named sessions.
+            if !profile_dir.persistent && std::env::var("IRIS_UNTHROTTLED").as_deref() == Ok("1") {
+                config = config.arg("--disable-frame-rate-limit");
+            }
         }
         if let Some(path) = chrome.or_else(find_chrome) {
             config = config.chrome_executable(path);
@@ -576,7 +631,8 @@ impl Session {
             .ok()
             .map(|v| v.user_agent.replace("HeadlessChrome", "Chrome"));
         Ok(Self {
-            browser,
+            browser: Arc::new(browser),
+            standby: None,
             primary_window: tokio::sync::Mutex::new(()),
             handler,
             profile_dir,
@@ -584,43 +640,92 @@ impl Session {
         })
     }
 
-    pub async fn capture(&self, url: &str, opts: &Opts) -> Result<CapturedImage> {
-        // Background tabs can stop receiving animation frames. Keep the
-        // ordinary single-capture path cheap and give overlapping calls their
-        // own window instead of hiding another capture in the same window.
-        let primary = self.primary_window.try_lock();
-        let mut target = CreateTargetParams::new("about:blank");
-        target.new_window = Some(primary.is_err());
-        self.capture_target(url, opts, target).await
-    }
-
+    /// Only long-lived servers prepare tabs. Reserve before creating so
+    /// there is at most one unused blank, including work in flight.
     #[cfg(unix)]
-    pub async fn capture_isolated(&self, url: &str, opts: &Opts) -> Result<CapturedImage> {
-        let context = self
-            .browser
-            .create_browser_context(Default::default())
-            .await?;
-        let mut target = CreateTargetParams::new("about:blank");
-        target.browser_context_id = Some(context.clone());
-        let result = self.capture_target(url, opts, target).await;
-        self.browser.dispose_browser_context(context).await?;
-        result
+    pub fn isolated_server(self) -> Self {
+        self.prewarm(TabKind::Isolated)
     }
 
-    async fn capture_target(
-        &self,
-        url: &str,
-        opts: &Opts,
-        target: CreateTargetParams,
-    ) -> Result<CapturedImage> {
-        let page = tokio::time::timeout(opts.timeout, self.browser.new_page(target))
+    pub fn mcp_server(self) -> Self {
+        self.prewarm(TabKind::Background)
+    }
+
+    fn prewarm(mut self, kind: TabKind) -> Self {
+        let isolated = kind == TabKind::Isolated;
+        let browser = Arc::clone(&self.browser);
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let worker = tokio::spawn(async move {
+            while let Ok(slot) = tx.reserve().await {
+                let (done, finished) = tokio::sync::oneshot::channel();
+                slot.send((Blank::open(&browser, kind).await, done));
+                // Creating a new incognito window blocks Chrome's UI thread.
+                // Fast requests release the sender on completion. Regular
+                // captures overlap preparation with their animation waits.
+                if isolated {
+                    let _ = finished.await;
+                }
+            }
+        });
+        self.standby = Some(Standby {
+            ready: tokio::sync::Mutex::new(rx),
+            worker,
+            isolated,
+        });
+        self
+    }
+
+    pub async fn capture(&self, url: &str, opts: &Opts) -> Result<CapturedImage> {
+        // Overlapping calls use separate windows so animation frames are
+        // never suspended by a foreground tab on the same window.
+        let primary = self.primary_window.try_lock();
+        let mut refill = None;
+        let open = async {
+            if let Some(standby) = &self.standby {
+                if primary.is_ok() {
+                    let (blank, done) = standby
+                        .ready
+                        .lock()
+                        .await
+                        .recv()
+                        .await
+                        .context("browser preparation stopped")?;
+                    if opts.fast {
+                        refill = Some(done);
+                    }
+                    return blank;
+                }
+                if standby.isolated {
+                    return Blank::open(&self.browser, TabKind::Isolated).await;
+                }
+            }
+            let kind = if primary.is_ok() {
+                TabKind::Primary
+            } else {
+                TabKind::SeparateWindow
+            };
+            Blank::open(&self.browser, kind).await
+        };
+        let Blank { page, context } = tokio::time::timeout(opts.timeout, open)
             .await
             .context("timed out opening a tab")??;
-        let result = tokio::time::timeout(opts.timeout, self.pipeline(&page, url, opts))
-            .await
-            .map_err(|_| anyhow!("timed out after {}s", opts.timeout.as_secs()))
-            .and_then(|r| r);
-        let _ = page.close().await;
+        let activate = self.standby.is_some() && context.is_none() && primary.is_ok();
+        let result = tokio::time::timeout(opts.timeout, async {
+            if activate {
+                page.bring_to_front().await?;
+            }
+            self.pipeline(&page, url, opts).await
+        })
+        .await
+        .map_err(|_| anyhow!("timed out after {}s", opts.timeout.as_secs()))
+        .and_then(|r| r);
+        if let Some(id) = context {
+            // Disposing the context also closes its tabs.
+            self.browser.dispose_browser_context(id).await?;
+        } else {
+            let _ = page.close().await;
+        }
+        drop(refill);
         result
     }
 
@@ -672,10 +777,12 @@ impl Session {
         page.goto(url).await?;
         page.wait_for_navigation().await?;
 
-        let settle = || {
+        let settle = |after_scroll: bool| {
             self.eval(
                 page,
-                SETTLE_JS.replace("FAST_MODE", if opts.fast { "true" } else { "false" }),
+                SETTLE_JS
+                    .replace("FAST_MODE", if opts.fast { "true" } else { "false" })
+                    .replace("AFTER_SCROLL", if after_scroll { "true" } else { "false" }),
             )
         };
         if let Some(selector) = &opts.wait_for {
@@ -689,7 +796,7 @@ impl Session {
                 .await?;
         }
         if !opts.steps.is_empty() {
-            settle().await?;
+            settle(false).await?;
             for (index, step) in opts.steps.iter().enumerate() {
                 let budget = opts
                     .timeout
@@ -720,7 +827,7 @@ impl Session {
         match &opts.mode {
             CaptureMode::Viewport => {}
             CaptureMode::FullPage => {
-                settle().await?;
+                settle(false).await?;
                 self.eval(page, SCROLL_JS.into()).await?;
             }
             CaptureMode::Element { selector, .. } => {
@@ -735,10 +842,10 @@ impl Session {
                 .await?;
             }
         }
-        settle().await?;
+        settle(matches!(opts.mode, CaptureMode::Element { .. })).await?;
         if opts.wait_ms > 0 {
             tokio::time::sleep(Duration::from_millis(opts.wait_ms)).await;
-            settle().await?;
+            settle(false).await?;
         }
 
         // Resolve final geometry before computing any redaction or overlay boxes.
@@ -758,7 +865,7 @@ impl Session {
                         .map_err(|e| anyhow!(e))?,
                 )
                 .await?;
-                settle().await?;
+                settle(false).await?;
             }
         }
 
@@ -893,12 +1000,17 @@ impl Session {
     }
 
     pub async fn close(mut self) {
-        let _ = tokio::time::timeout(Duration::from_secs(3), self.browser.close()).await;
-        if tokio::time::timeout(Duration::from_secs(3), self.browser.wait())
+        if let Some(standby) = self.standby.take() {
+            standby.worker.abort();
+            let _ = standby.worker.await;
+        }
+        let mut browser = Arc::try_unwrap(self.browser).expect("standby worker stopped");
+        let _ = tokio::time::timeout(Duration::from_secs(3), browser.close()).await;
+        if tokio::time::timeout(Duration::from_secs(3), browser.wait())
             .await
             .is_err()
         {
-            let _ = self.browser.kill().await;
+            let _ = browser.kill().await;
         }
         self.handler.abort();
         // Named sessions keep their profile for later reuse; temp profiles
@@ -907,6 +1019,19 @@ impl Session {
             let _ = tokio::fs::remove_dir_all(self.profile_dir.path()).await;
         }
     }
+}
+
+pub const RESPONSIVE: [&str; 3] = ["desktop", "ipad", "iphone"];
+
+/// Suffix the stem, preserving the requested format and non-UTF-8 paths.
+/// Call only after the output extension has been validated.
+pub fn sized_output(path: &Path, size: &str) -> PathBuf {
+    let mut name = path.file_stem().expect("image filename").to_owned();
+    name.push("-");
+    name.push(size);
+    name.push(".");
+    name.push(path.extension().expect("image extension"));
+    path.with_file_name(name)
 }
 
 pub fn parse_viewport(size: &str, scale: Option<f64>) -> Result<Viewport> {
@@ -967,7 +1092,7 @@ pub fn normalize_url(raw: &str) -> Result<Url> {
 /// Prefer real installed browser apps; PATH entries can be stale wrapper scripts
 /// (e.g. a Homebrew cask whose app was deleted). Falls back to chromiumoxide's
 /// own detection when none of these exist.
-fn find_chrome() -> Option<PathBuf> {
+pub(crate) fn find_chrome() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     const CANDIDATES: &[&str] = &[
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -995,7 +1120,8 @@ fn find_chrome() -> Option<PathBuf> {
 /// Static pages need no extra paint cycle. Only fast previews advance time.
 const SETTLE_JS: &str = r#"(async () => {
   const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-  await frames();
+  if (AFTER_SCROLL) await new Promise(r => requestAnimationFrame(r));
+  else await frames();
   if (document.fonts) await document.fonts.ready;
   const near = img => {
     const r = img.getBoundingClientRect();
@@ -1029,7 +1155,8 @@ const SETTLE_JS: &str = r#"(async () => {
     Promise.all(finite.map(a => a.finished.catch(() => {}))),
     new Promise(r => setTimeout(r, 3000)),
   ]);
-  await frames();
+  if (FAST_MODE) await new Promise(r => requestAnimationFrame(r));
+  else await frames();
 })()"#;
 
 /// Visit each viewport for a paint and an IntersectionObserver delivery.
@@ -1086,6 +1213,16 @@ fn wait_and_scroll_js(selector: &str, budget_ms: u64) -> String {
     await new Promise(r => setTimeout(r, 100));
   }}
   element.scrollIntoView({{ block: "center", inline: "center", behavior: "instant" }});
+  // Animation frames alone can race the page's queued intersection
+  // callbacks. Wait for an actual observer delivery at the new position
+  // before looking for animations, including transitions started on scroll.
+  await new Promise(resolve => {{
+    const observer = new IntersectionObserver(() => {{
+      observer.disconnect();
+      resolve();
+    }});
+    observer.observe(element);
+  }});
 }})()"#
     )
 }

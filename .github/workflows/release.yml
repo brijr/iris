@@ -26,7 +26,11 @@ jobs:
           targets: ${{ matrix.target }}
       - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --target ${{ matrix.target }}
+      - name: Check tag against package version
+        run: |
+          version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[0].version')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - run: cargo build --locked --release --target ${{ matrix.target }}
       - run: tar -C target/${{ matrix.target }}/release -czf iris-${{ matrix.target }}.tar.gz iris
       - uses: actions/upload-artifact@v7
         with:
