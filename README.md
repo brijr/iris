@@ -42,7 +42,7 @@ Iris captured its own [homepage](https://iris.bridger.to/) at desktop and iPhone
 
 <p align="center">
   <a href=".github/iris-desktop.png"><img src=".github/iris-desktop.png" width="76%" alt="Iris homepage on desktop, with the ASCII camera and install command"></a>
-  <a href=".github/iris-mobile.png"><img src=".github/iris-mobile.png" width="22%" alt="Iris homepage on iPhone, with the camera above the Iris wordmark"></a>
+  <a href=".github/iris-mobile.png"><img src=".github/iris-mobile.png" width="22%" alt="Iris homepage on iPhone, with the ASCII camera below the Iris name"></a>
 </p>
 
 Run these commands to capture the live page.
