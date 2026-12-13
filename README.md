@@ -2,7 +2,7 @@
 
 [![Iris, a camera for coding agents. An eye drawn with ASCII type and stars.](site/iris.png)](site/iris.txt)
 
-Iris takes screenshots of web pages and individual elements from the command line or over MCP.
+[Iris](https://iris.bridger.to/) takes screenshots of web pages and individual elements from the command line or over MCP.
 
 ```
 iris example.com                        # 1440×900 @2x → example.com.png
@@ -38,18 +38,18 @@ Building from source requires Rust 1.88 or newer.
 
 ## Screenshots
 
-Iris captured its own [homepage](site/index.html) at desktop and iPhone sizes. Click either image to see the full resolution.
+Iris captured its own [homepage](https://iris.bridger.to/) at desktop and iPhone sizes. Click either image to see the full resolution.
 
 <p align="center">
   <a href=".github/iris-desktop.png"><img src=".github/iris-desktop.png" width="76%" alt="Iris homepage on desktop, with the ASCII eye and install command"></a>
   <a href=".github/iris-mobile.png"><img src=".github/iris-mobile.png" width="22%" alt="Iris homepage on iPhone, with the heading split over two lines"></a>
 </p>
 
-Run these from the repository root to recreate the pair.
+Run these commands to capture the live page.
 
 ```sh
-iris "file://$PWD/site/index.html" -o iris-desktop.png
-iris "file://$PWD/site/index.html" --size iphone -o iris-mobile.png
+iris iris.bridger.to -o iris-desktop.png
+iris iris.bridger.to --size iphone -o iris-mobile.png
 ```
 
 <details>
