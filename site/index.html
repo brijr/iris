@@ -3,233 +3,118 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Iris ✳ A camera for coding agents</title>
+  <title>Iris · A camera for coding agents</title>
   <meta name="description" content="Give Iris a URL or a CSS selector and get a screenshot back. A small open-source CLI and MCP server for coding agents.">
-  <meta name="theme-color" content="#faf9f3">
+  <meta name="theme-color" content="#fcfcfa">
   <link rel="canonical" href="https://iris.bridger.to/">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="preload" as="image" href="eye.svg">
-  <meta property="og:title" content="Iris ✳ A camera for coding agents">
+  <link rel="preload" as="image" href="camera.svg">
+  <meta property="og:title" content="Iris · A camera for coding agents">
   <meta property="og:description" content="Take screenshots of websites from the command line or over MCP.">
   <meta property="og:image" content="https://iris.bridger.to/iris.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Iris, a camera for coding agents. An eye drawn with ASCII type and stars.">
+  <meta property="og:image:alt" content="Iris, a camera for coding agents. A film camera drawn in ASCII.">
   <meta property="og:url" content="https://iris.bridger.to/">
   <meta name="twitter:card" content="summary_large_image">
   <style>
     :root {
-      --paper: #faf9f3;
-      --ink: #171814;
-      --blue: #263dd5;
-      --faded: #62625c;
-      --rule: #d9d9cf;
-      --mono: "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
-      --serif: "Times New Roman", Times, serif;
-      color: var(--ink);
-      background: var(--paper);
+      color: #191918;
+      background: #fcfcfa;
       font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --blue: #3047ec;
+      --mono: Menlo, Consolas, "Liberation Mono", monospace;
     }
-    * { box-sizing: border-box }
-    ::selection { color: white; background: var(--blue) }
     body {
-      margin: auto;
-      width: min(100% - 3rem, 48rem);
+      margin: 0;
+      min-height: 100vh;
       min-height: 100svh;
-      display: flex;
-      flex-direction: column;
+      display: grid;
+      place-items: center;
+      text-align: center;
     }
-    a, button { color: inherit; -webkit-tap-highlight-color: transparent }
-    a { text-decoration: none }
+    main { width: min(100% - 2rem, 24rem); padding: 2rem 0 }
+    a { color: inherit; text-decoration: none }
     a:hover, button:hover { color: var(--blue) }
     :focus-visible { outline: 2px solid var(--blue); outline-offset: 4px }
-    button { cursor: pointer; background: none; border: 0; padding: 0; font: inherit }
-    header, footer, nav { display: flex; align-items: center; justify-content: space-between }
-    header { padding-top: clamp(1.5rem, 4.2vh, 3.25rem) }
-    .wordmark {
-      display: inline-block;
-      font: bold italic 3rem/.9 var(--serif);
-      letter-spacing: -.056em;
-      padding-right: .1em;
+    .camera { display: block; width: min(72%, 18rem); margin: 0 auto 1.4rem }
+    img { display: block; width: 100%; height: auto }
+    h1 { margin: 0; font: bold italic 4.5rem/.95 "Times New Roman", Times, serif; letter-spacing: -.055em }
+    p { margin: .65rem 0 1.9rem; font-size: 1.125rem; letter-spacing: -.025em }
+    .command {
+      display: inline-flex;
+      align-items: center;
+      gap: .5rem;
+      padding-left: 1rem;
+      background: #f1f1ee;
+      border-radius: .55rem;
+      font: clamp(.75rem, 3.5vw, .875rem)/1.5 var(--mono);
+      letter-spacing: -.025em;
     }
-    .wordmark span { color: var(--blue); font: .41em/1 "Zapf Dingbats", "Segoe UI Symbol", serif; margin-left: .18em; vertical-align: top }
-    nav, footer { font: .8125rem/1.45 var(--mono); letter-spacing: -.025em }
-    nav { gap: 1.75rem }
-    nav a, footer a { padding-block: .7rem }
-    .arrow { font-family: Arial, sans-serif; padding-left: .1em }
-    main { text-align: center; margin: auto 0; padding: 1.75rem 0 3rem }
-    .eye {
-      display: block;
-      width: min(100%, 39rem, 70svh);
-      height: auto;
-      margin: 0 auto clamp(1.5rem, 3vh, 2.5rem);
-      pointer-events: none;
-      user-select: none;
+    code { font: inherit; user-select: all }
+    button {
+      cursor: pointer;
+      color: #62625e;
+      background: none;
+      border: 0;
+      padding: 0;
+      width: 2.875rem;
+      height: 2.875rem;
     }
-    h1 { font: 400 clamp(2.15rem, 6.9vw, 3.625rem)/1.04 var(--serif); letter-spacing: -.045em; margin: 0; text-wrap: balance }
-    h1 em { white-space: nowrap; font-weight: 400 }
-    .intro { max-width: 28em; margin: 1rem auto 0; color: #50514a; font-size: 1.075rem; line-height: 1.5; letter-spacing: -.015em; text-wrap: balance }
-    .examples { width: min(100%, 30rem); margin: 1.875rem auto 0; text-align: left }
-    [role="tablist"] { display: flex; gap: 1.5rem; align-items: center; font: .8125rem/1.5 var(--mono); color: var(--faded) }
-    [role="tab"] { padding: .65rem 0; position: relative }
-    [role="tab"][aria-selected="true"] { color: var(--blue) }
-    [role="tab"][aria-selected="true"]::after { content:""; position:absolute; height:2px; inset: auto 0 0; background: currentColor }
-    .command { display: flex; align-items:center; gap: .875rem; padding: .55rem .5rem .55rem 1rem; min-height: 3.75rem; border: 1px solid #d6d6cc; border-radius: .55rem; background: #fffefa; box-shadow: 0 2px 2px #30280106; font: .91rem/1.55 var(--mono); letter-spacing: -.025em }
-    code { font: inherit; overflow-wrap: anywhere; flex: 1; user-select: all }
-    .prompt { color: var(--blue); user-select: none }
-    .copy { width: 2.5rem; height: 2.5rem; flex: none; display: grid; place-items: center; border-radius: .35rem; color: var(--faded) }
-    .copy:hover { background: #eeeeea }
-    .copy:active { transform: scale(.94) }
-    .copy svg { width: 18px; height: 18px }
+    svg { display: block; width: 17px; height: 17px; margin: auto }
     .done, .copied .sheets { display: none }
     .copied .done { display: block; color: var(--blue) }
-    .note { margin: .8rem 0 0; font-size: .855rem; color: var(--faded); text-wrap: pretty }
-    .note a, footer a { text-decoration: underline; text-decoration-color: #a8a9a1; text-underline-offset: .19em }
-    .note a:hover, footer a:hover { text-decoration-color: currentColor }
-    footer { color: var(--faded); padding: 1.05rem 0 1.75rem; border-top: 1px solid var(--rule); font-size: .765rem }
-    footer .ornament { padding: .75rem; text-decoration: none; color: var(--blue); font: 1.4rem/1 "Zapf Dingbats","Segoe UI Symbol",serif; position: absolute; left: 50%; transform: translateX(-50%) }
-    .sr-only { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%) }
-    footer .ornament:hover { color: var(--ink) }
-    @media (prefers-reduced-motion: no-preference) {
-      .blink { animation: blink 240ms ease-in-out }
-      @keyframes blink {
-        0%, 100% { clip-path: inset(0) }
-        45%, 55% { clip-path: inset(49% 0) }
-      }
-    }
-    @media (max-width: 560px) {
-      body { width: calc(100% - 2.75rem) }
-      nav { gap: 1rem; font-size: .78rem }
-      .eye { width: calc(100% + 2.5rem); margin-left: -1.25rem; margin-bottom: 2rem }
-      h1 { font-size: clamp(2.55rem, 11vw, 3.25rem); line-height: .99 }
-      h1 em { display: block }
-      .intro { font-size: 1rem; max-width: 23rem }
-      .examples { margin-top: 1.5rem }
-      .command { font-size: .8rem; gap: .55rem; padding-left: .75rem }
-      [role="tablist"] { gap: 1.25rem }
-      footer { font-size: .7rem; padding: .7rem 0 1.25rem }
-    }
-    @media (max-width: 370px) {
-      body { width: calc(100% - 2rem) }
-      .command { font-size: .75rem; gap: .25rem; padding-inline: .5rem .25rem }
-      .note { font-size: .8rem }
-      .eye { width: 108%; margin-left: -4%; margin-bottom: 1rem }
-      main { padding: 1rem 0 1.5rem }
-      .examples { margin-top: 1rem }
-    }
-    @media (max-height: 830px) and (min-width: 561px) {
-      main { padding: 1.25rem 0 2rem }
-      .eye { width: min(100%, calc(160svh - 44rem)); min-width: min(100%, 22rem); margin-bottom: 1rem }
-      .examples { margin-top: 1.25rem }
-      footer { padding-block: .75rem 1rem }
-    }
+    nav { display: flex; gap: 1.5rem; justify-content: center; color: #62625e; font-size: .875rem; margin-top: 1rem }
+    nav a { padding: .7rem 0; text-decoration: underline; text-decoration-color: #c4c4bd; text-underline-offset: .22em }
+    nav a:hover { text-decoration-color: currentColor }
+    [role=status] { display: block; position: absolute; width: 100%; left: 0; font-size: .8125rem; color: #62625e }
   </style>
-  <noscript>
-    <style>
-      [role="tablist"] { display: none }
-      [role="tabpanel"] + [role="tabpanel"] { margin-top: 1.5rem }
-    </style>
-  </noscript>
+  <noscript><style>.command { padding: .75rem 1rem }</style></noscript>
 </head>
 <body>
-  <header>
-    <div class="wordmark">iris<span aria-hidden="true">✳</span></div>
-    <nav aria-label="Resources">
-      <a href="https://github.com/brijr/iris#readme">Docs <span class="arrow" aria-hidden="true">↗</span></a>
-      <a href="https://github.com/brijr/iris">GitHub <span class="arrow" aria-hidden="true">↗</span></a>
-    </nav>
-  </header>
   <main>
-    <img class="eye" src="eye.svg" width="680" height="336" alt="An eye drawn in ASCII with a blue iris and a star in its pupil.">
-    <h1>A camera for <em>coding agents.</em></h1>
-    <p class="intro">Iris takes screenshots of web pages and individual elements from the command line or over MCP.</p>
-
-    <section class="examples" aria-label="Quick start">
-      <div role="tablist" aria-label="Commands">
-        <button role="tab" aria-selected="true" id="install" aria-controls="install-panel">Install</button>
-        <button role="tab" aria-selected="false" id="capture" aria-controls="capture-panel" tabindex="-1">Capture</button>
-        <button role="tab" aria-selected="false" id="mcp" aria-controls="mcp-panel" tabindex="-1">Connect MCP</button>
-      </div>
-      <div id="install-panel" role="tabpanel" aria-labelledby="install">
-        <div class="command"><span class="prompt" aria-hidden="true">$</span><code>cargo install iris-screenshot</code></div>
-        <p class="note">Uses your local Chrome. <a href="https://github.com/brijr/iris#install">More install options</a></p>
-      </div>
-      <div id="capture-panel" role="tabpanel" aria-labelledby="capture">
-        <div class="command"><span class="prompt" aria-hidden="true">$</span><code>iris localhost:3000 -o home.png</code></div>
-        <p class="note">Saves the page to home.png. <a href="https://github.com/brijr/iris#flags">See all flags</a></p>
-      </div>
-      <div id="mcp-panel" role="tabpanel" aria-labelledby="mcp">
-        <div class="command"><span class="prompt" aria-hidden="true">$</span><code>codex mcp add iris -- iris mcp</code></div>
-        <p class="note">Connects Iris to Codex. <a href="https://github.com/brijr/iris#give-your-coding-agent-eyes">Other MCP clients</a></p>
-      </div>
-      <span class="sr-only" role="status"></span>
-    </section>
+    <a class="camera" href="iris.txt" aria-label="View the camera in plain text">
+      <img src="camera.svg" width="414" height="250" alt="A film camera drawn in ASCII with a blue flash.">
+    </a>
+    <h1>iris</h1>
+    <p>A camera for coding agents.</p>
+    <div class="command">
+      <code>cargo install iris-screenshot</code>
+      <button hidden aria-label="Copy install command" title="Copy install command">
+        <svg viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" fill="none" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
+          <g class="sheets"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12.5 4.5Q12.5 2 10 2H4Q2 2 2 4V10Q2 12.5 4.5 12.5"/></g>
+          <path class="done" d="m3 10 5 5 9-10"/>
+        </svg>
+      </button>
+    </div>
+    <nav aria-label="Resources">
+      <a href="https://github.com/brijr/iris#install">Docs</a>
+      <a href="https://github.com/brijr/iris#give-your-coding-agent-eyes">MCP</a>
+      <a href="https://github.com/brijr/iris">GitHub</a>
+    </nav>
+    <span role="status"></span>
   </main>
-  <footer>
-    <span>By <a href="https://bridger.to/">Bridger Tower</a></span>
-    <a class="ornament" href="iris.txt" aria-label="Iris in plain text" title="Iris in plain text">✺</a>
-    <a href="https://github.com/brijr/iris/blob/main/LICENSE">MIT License</a>
-  </footer>
-  <template id="copy">
-    <button class="copy" aria-label="Copy command" title="Copy command">
-      <svg viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" fill="none" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
-        <g class="sheets"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12.5 4.5Q12.5 2 10 2H4Q2 2 2 4V10Q2 12.5 4.5 12.5"/></g>
-        <path class="done" d="m3 10 5 5 9-10"/>
-      </svg>
-    </button>
-  </template>
   <script>
-    'use strict';
-    const tabs = [...document.querySelectorAll('[role=tab]')];
-    const eye = document.querySelector('.eye');
-    eye.onanimationend = () => eye.classList.remove('blink');
+    const button = document.querySelector('button');
+    const code = document.querySelector('code');
     const feedback = document.querySelector('[role=status]');
-    function show(tab) {
-      for (const item of tabs) {
-        const active = item === tab;
-        item.setAttribute('aria-selected', active);
-        item.tabIndex = active ? 0 : -1;
-        document.getElementById(item.getAttribute('aria-controls')).hidden = !active;
+    let timer;
+    button.hidden = false;
+    button.onclick = async () => {
+      clearTimeout(timer);
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        button.classList.add('copied');
+        feedback.textContent = 'Copied';
+      } catch {
+        getSelection().selectAllChildren(code);
+        feedback.textContent = 'Command selected. Copy it with your keyboard.';
       }
-      feedback.textContent = '';
-    }
-    show(tabs[0]);
-    tabs.forEach((tab, index) => {
-      tab.onclick = () => show(tab);
-      tab.onkeydown = event => {
-        const next = {
-          ArrowLeft: index - 1, ArrowRight: index + 1,
-          Home: 0, End: tabs.length - 1
-        }[event.key];
-        if (next === undefined) return;
-        event.preventDefault();
-        const target = tabs[(next + tabs.length) % tabs.length];
-        show(target);
-        target.focus();
-      };
-    });
-    for (const row of document.querySelectorAll('.command')) {
-      const button = document.querySelector('#copy').content.firstElementChild.cloneNode(true);
-      const code = row.querySelector('code');
-      let timer;
-      button.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(code.textContent);
-          button.classList.add('copied');
-          eye.classList.add('blink');
-          feedback.classList.add('sr-only');
-          feedback.textContent = 'Copied command.';
-          clearTimeout(timer);
-          timer = setTimeout(() => button.classList.remove('copied'), 1600);
-        } catch {
-          getSelection().selectAllChildren(code);
-          feedback.textContent = 'Command selected. Copy it with your keyboard.';
-          feedback.classList.remove('sr-only');
-          setTimeout(() => feedback.classList.add('sr-only'), 3000);
-        }
-      };
-      row.append(button);
-    }
+      timer = setTimeout(() => {
+        button.classList.remove('copied');
+        feedback.textContent = '';
+      }, 2000);
+    };
   </script>
 </body>
 </html>

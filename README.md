@@ -1,6 +1,6 @@
 # Iris
 
-[![Iris, a camera for coding agents. An eye drawn with ASCII type and stars.](site/iris.png)](site/iris.txt)
+[![Iris, a camera for coding agents. A film camera drawn in ASCII.](site/iris.png)](site/iris.txt)
 
 [Iris](https://iris.bridger.to/) takes screenshots of web pages and individual elements from the command line or over MCP.
 
@@ -41,8 +41,8 @@ Building from source requires Rust 1.88 or newer.
 Iris captured its own [homepage](https://iris.bridger.to/) at desktop and iPhone sizes. Click either image to see the full resolution.
 
 <p align="center">
-  <a href=".github/iris-desktop.png"><img src=".github/iris-desktop.png" width="76%" alt="Iris homepage on desktop, with the ASCII eye and install command"></a>
-  <a href=".github/iris-mobile.png"><img src=".github/iris-mobile.png" width="22%" alt="Iris homepage on iPhone, with the heading split over two lines"></a>
+  <a href=".github/iris-desktop.png"><img src=".github/iris-desktop.png" width="76%" alt="Iris homepage on desktop, with the ASCII camera and install command"></a>
+  <a href=".github/iris-mobile.png"><img src=".github/iris-mobile.png" width="22%" alt="Iris homepage on iPhone, with the camera above the Iris wordmark"></a>
 </p>
 
 Run these commands to capture the live page.
@@ -59,7 +59,9 @@ iris iris.bridger.to --size iphone -o iris-mobile.png
 
 </details>
 
-## Give your coding agent eyes
+<a id="give-your-coding-agent-eyes"></a>
+
+## MCP setup
 
 Iris includes a local stdio MCP server in the same binary. Add it to Codex:
 
