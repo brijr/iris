@@ -1,8 +1,8 @@
-# iris
+# Iris
 
-<img width="1448" height="1086" alt="ChatGPT Image Aug 18, 2026, 12_50_00 PM" src="https://github.com/user-attachments/assets/9acb5597-afea-41ed-b4a1-63195c2ce662" />
+[![Iris, a camera for coding agents. An eye drawn with ASCII type and stars.](site/iris.png)](site/iris.txt)
 
-A camera for coding agents. One fast command or MCP tool call produces one trustworthy image.
+Iris takes screenshots of web pages and individual elements from the command line or over MCP.
 
 ```
 iris example.com                        # 1440×900 @2x → example.com.png
