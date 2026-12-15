@@ -47,4 +47,5 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: iris-*.tar.gz
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true

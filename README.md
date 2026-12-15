@@ -23,17 +23,17 @@ iris app.dev \
 
 ## Check a layout
 
-The **0.6 beta** adds layout checks to the CLI and MCP. Build this checkout to try them. The published 0.5.0 packages have screenshot capture and offline diffs.
+The [**0.6 beta**](https://github.com/brijr/iris/releases/tag/v0.6.0-beta.1) adds layout checks to the CLI and MCP. The [stable install](#install) includes screenshots and offline diffs. To try the beta, install it explicitly.
 
 ```sh
-cargo build --release --locked
-./target/release/iris check --demo
+cargo install iris-screenshot --version '=0.6.0-beta.1' --locked
+iris check --demo
 ```
 
 The [demo](examples/pricing.html) has a card that fits on desktop and sticks out 24px on a phone. The command exits 1 and points to the card. Try the same check on your app.
 
 ```sh
-./target/release/iris check localhost:3000/pricing --responsive --inside '#subscribe'
+iris check localhost:3000/pricing --responsive --inside '#subscribe'
 ```
 
 Use `--save before` ahead of an edit and `--against before` afterward to see what else moved. A layout can start scrolling sideways even if every visible pixel stays the same. Iris measures the page and reports visual changes separately.

@@ -1,6 +1,10 @@
 # Check a web interface
 
-The local 0.6.0 beta includes `iris check`. Build it with `cargo build --release --locked` and use `target/release/iris` from this checkout. The commands below assume that binary is first on PATH.
+Install the [beta binary](https://github.com/brijr/iris/releases/tag/v0.6.0-beta.1) for your platform or use Cargo. Run `iris --version` to confirm your shell finds the beta.
+
+```sh
+cargo install iris-screenshot --version '=0.6.0-beta.1' --locked
+```
 
 ## A bug you can reproduce
 
