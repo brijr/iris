@@ -1,0 +1,15 @@
+# Add these steps after installing a pinned Iris beta, starting the local app,
+# and waiting for the ready endpoint. Use synthetic data and an isolated runner.
+- name: Check layouts
+  id: layout
+  continue-on-error: true
+  run: |
+    iris check --config iris.yaml --json --out "$RUNNER_TEMP/iris-layout" > "$RUNNER_TEMP/iris.json"
+- name: Summarize layout checks
+  if: always()
+  run: |
+    if test -f "$RUNNER_TEMP/iris-layout/check.md"; then
+      cat "$RUNNER_TEMP/iris-layout/check.md" >> "$GITHUB_STEP_SUMMARY"
+    else
+      echo 'Iris could not verify the requested states.' >> "$GITHUB_STEP_SUMMARY"
+    fi

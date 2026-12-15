@@ -21,6 +21,25 @@ iris app.dev \
   --point '#run-analysis' 'Run analysis'
 ```
 
+## Check a layout
+
+The [**0.6 beta**](https://github.com/brijr/iris/releases/tag/v0.6.0-beta.1) adds layout checks to the CLI and MCP. The [stable install](#install) includes screenshots and offline diffs. To try the beta, install it explicitly.
+
+```sh
+cargo install iris-screenshot --version '=0.6.0-beta.1' --locked
+iris check --demo
+```
+
+The [demo](examples/pricing.html) has a card that fits on desktop and sticks out 24px on a phone. The command exits 1 and points to the card. Try the same check on your app.
+
+```sh
+iris check localhost:3000/pricing --responsive --inside '#subscribe'
+```
+
+Use `--save before` ahead of an edit and `--against before` afterward to see what else moved. A layout can start scrolling sideways even if every visible pixel stays the same. Iris measures the page and reports visual changes separately.
+
+[Run the example and inspect the fix](docs/check.md) · [Project settings](examples/iris.yaml) · [Evaluation](evaluation/README.md)
+
 ## Install
 
 ```
@@ -114,7 +133,7 @@ Or use the equivalent configuration in another MCP client:
 }
 ```
 
-The server exposes one tool, `capture`, which returns images inline with structured metadata. It writes nothing by default; pass `output` when the agent also needs a file.
+The `capture` tool returns images inline with structured metadata. Pass `output` to also save a file. The beta adds [`check`](docs/check.md#give-an-agent-the-same-check) for layout checks and visual comparisons. Use `iris init codex --instructions --dry-run` to preview the optional project guidance.
 
 ```json
 {
@@ -131,7 +150,7 @@ The server exposes one tool, `capture`, which returns images inline with structu
 
 Bare localhost, `.localhost`, and loopback addresses use HTTP automatically. Other bare hosts use HTTPS. Run `iris mcp --help` to select a Chrome binary for the server.
 
-MCP clients may need a fresh agent task before the newly registered `capture` tool appears.
+MCP clients may need a fresh agent task before newly registered tools appear.
 
 ## Setup Prompt
 

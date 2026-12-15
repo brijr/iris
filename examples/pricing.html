@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Studio plan · Iris layout exercise</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin:0; background:#faf9f6; color:#222; font:16px/1.45 system-ui }
+  main { width:min(100%,440px); margin:10vh auto; padding:24px; background:white }
+  h1 { font-size:36px; letter-spacing:-.04em; margin:0 }
+  button { width:100%; padding:14px; color:white; background:#222; border:0; font:inherit }
+  /* Deliberate regression. Use width:100% at this breakpoint to fix it. */
+  @media (max-width:480px) { main { width:calc(100% + 24px) } }
+</style>
+<main data-testid="pricing-card">
+<h1>Studio</h1>
+<p>One workspace for the whole team.</p>
+<p><strong>$24</strong> per month</p>
+<button id="subscribe">Choose Studio</button>
+</main></html>

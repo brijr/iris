@@ -84,7 +84,7 @@ pub fn validate_session_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-fn data_root() -> Result<PathBuf> {
+pub(crate) fn data_root() -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -536,6 +536,22 @@ struct Standby {
     isolated: bool,
 }
 
+// A deadline or dropped MCP request must also close its isolated tabs.
+struct CheckContext(std::sync::Weak<Browser>, Option<BrowserContextId>);
+impl Drop for CheckContext {
+    fn drop(&mut self) {
+        if let (Some(browser), Some(id), Ok(runtime)) = (
+            self.0.upgrade(),
+            self.1.take(),
+            tokio::runtime::Handle::try_current(),
+        ) {
+            runtime.spawn(async move {
+                let _ = browser.dispose_browser_context(id).await;
+            });
+        }
+    }
+}
+
 pub struct Session {
     browser: Arc<Browser>,
     standby: Option<Standby>,
@@ -546,6 +562,7 @@ pub struct Session {
     profile_dir: ProfileDir,
     /// Browser's real UA with "HeadlessChrome" scrubbed, so sites don't serve degraded pages.
     user_agent: Option<String>,
+    version: String,
 }
 
 impl Session {
@@ -607,7 +624,10 @@ impl Session {
                 config = config.arg("--disable-frame-rate-limit");
             }
         }
-        if let Some(path) = chrome.or_else(find_chrome) {
+        if let Some(path) = chrome
+            .or_else(|| std::env::var_os("CHROME").map(PathBuf::from))
+            .or_else(find_chrome)
+        {
             config = config.chrome_executable(path);
         }
         let config = config.build().map_err(|e| anyhow!(e))?;
@@ -625,11 +645,9 @@ impl Session {
                 }
             }
         });
-        let user_agent = browser
-            .version()
-            .await
-            .ok()
-            .map(|v| v.user_agent.replace("HeadlessChrome", "Chrome"));
+        let info = browser.version().await.ok();
+        let version = info.as_ref().map(|v| v.product.clone()).unwrap_or_default();
+        let user_agent = info.map(|v| v.user_agent.replace("HeadlessChrome", "Chrome"));
         Ok(Self {
             browser: Arc::new(browser),
             standby: None,
@@ -637,6 +655,7 @@ impl Session {
             handler,
             profile_dir,
             user_agent,
+            version,
         })
     }
 
@@ -714,7 +733,7 @@ impl Session {
             if activate {
                 page.bring_to_front().await?;
             }
-            self.pipeline(&page, url, opts).await
+            self.pipeline(&page, url, opts, None).await
         })
         .await
         .map_err(|_| anyhow!("timed out after {}s", opts.timeout.as_secs()))
@@ -729,11 +748,42 @@ impl Session {
         result
     }
 
+    pub fn browser_version(&self) -> &str {
+        &self.version
+    }
     pub fn is_healthy(&self) -> bool {
         !self.handler.is_finished()
     }
 
-    async fn pipeline(&self, page: &Page, url: &str, opts: &Opts) -> Result<CapturedImage> {
+    /// Checks always have an isolated storage partition, including MCP replays.
+    pub async fn inspect(
+        &self,
+        url: &str,
+        opts: &Opts,
+        probe: &mut crate::check::Probe,
+    ) -> Result<CapturedImage> {
+        let id = self
+            .browser
+            .create_browser_context(Default::default())
+            .await?;
+        let mut guard = CheckContext(Arc::downgrade(&self.browser), Some(id.clone()));
+        let mut target = CreateTargetParams::new("about:blank");
+        target.browser_context_id = Some(id.clone());
+        let page = self.browser.new_page(target).await?;
+        probe.mark("open");
+        let result = self.pipeline(&page, url, opts, Some(probe)).await;
+        self.browser.dispose_browser_context(id).await?;
+        guard.1 = None;
+        result
+    }
+
+    async fn pipeline(
+        &self,
+        page: &Page,
+        url: &str,
+        opts: &Opts,
+        mut probe: Option<&mut crate::check::Probe>,
+    ) -> Result<CapturedImage> {
         let started = std::time::Instant::now();
         let v = opts.viewport;
         page.execute(
@@ -775,12 +825,30 @@ impl Session {
         }
 
         page.goto(url).await?;
-        page.wait_for_navigation().await?;
+        let request = page.wait_for_navigation_response().await?;
+        if let Some(p) = probe.as_deref_mut() {
+            if request
+                .as_ref()
+                .and_then(|r| r.response.as_ref())
+                .is_some_and(|r| r.status >= 400)
+            {
+                bail!("http_error");
+            }
+            p.mark("navigate");
+        }
 
         let settle = |after_scroll: bool| {
             self.eval(
                 page,
                 SETTLE_JS
+                    .replace(
+                        "WHOLE_DOCUMENT",
+                        if matches!(opts.mode, CaptureMode::FullPage) && after_scroll {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    )
                     .replace("FAST_MODE", if opts.fast { "true" } else { "false" })
                     .replace("AFTER_SCROLL", if after_scroll { "true" } else { "false" }),
             )
@@ -812,7 +880,10 @@ impl Session {
                     continue;
                 }
                 let value = self
-                    .eval(page, interaction_js(step, index, budget.as_millis() as u64))
+                    .eval(
+                        page,
+                        interaction_js(step, index, budget.as_millis() as u64, probe.is_some()),
+                    )
                     .await?;
                 if matches!(step, InteractionStep::Hover { .. }) {
                     let [x, y]: [f64; 2] = serde_json::from_value(value)?;
@@ -821,6 +892,9 @@ impl Session {
                         .with_context(|| format!("step {} (hover)", index + 1))?;
                 }
             }
+        }
+        if let Some(p) = probe.as_deref_mut() {
+            p.mark("interact");
         }
         // Settle once at the final scroll position. A full-page traversal also
         // needs a stable initial height before deciding how far to scroll.
@@ -842,7 +916,7 @@ impl Session {
                 .await?;
             }
         }
-        settle(matches!(opts.mode, CaptureMode::Element { .. })).await?;
+        settle(!matches!(opts.mode, CaptureMode::Viewport)).await?;
         if opts.wait_ms > 0 {
             tokio::time::sleep(Duration::from_millis(opts.wait_ms)).await;
             settle(false).await?;
@@ -854,21 +928,14 @@ impl Session {
         if matches!(opts.mode, CaptureMode::FullPage) {
             doc_h = self.eval_u32(page, DOC_HEIGHT_JS).await?.max(v.height);
             beyond = doc_h as f64 * v.scale > 16_000.0;
-            if !beyond && doc_h != v.height {
-                page.execute(
-                    SetDeviceMetricsOverrideParams::builder()
-                        .width(v.width as i64)
-                        .height(doc_h as i64)
-                        .device_scale_factor(v.scale)
-                        .mobile(v.mobile)
-                        .build()
-                        .map_err(|e| anyhow!(e))?,
-                )
-                .await?;
-                settle(false).await?;
-            }
         }
 
+        if let Some(p) = probe.as_deref_mut() {
+            p.mark("settle");
+            let data = self.eval(page, p.script(true)?).await?;
+            p.observe(data)?;
+            p.mark("measure");
+        }
         // Masks run before overlays so annotations can point at redacted boxes
         // without leaking their text. Both are plain DOM nodes; the tab closes
         // after capture, so no cleanup is needed.
@@ -898,13 +965,31 @@ impl Session {
                 v.scale,
                 page.screenshot(screenshot_params().build()).await?,
             ),
-            CaptureMode::FullPage => (
-                v.width,
-                doc_h,
-                if beyond { 1.0 } else { v.scale },
-                page.screenshot(screenshot_params().full_page(beyond).build())
+            CaptureMode::FullPage => {
+                // Keep the layout viewport intact. Resizing it stretches 100vh
+                // sections and can push later content outside the saved image.
+                let scale = if beyond { 1.0 } else { v.scale };
+                let clip = ScreenshotViewport::builder()
+                    .x(0.)
+                    .y(0.)
+                    .width(v.width as f64)
+                    .height(doc_h as f64)
+                    .scale(scale / v.scale)
+                    .build()
+                    .map_err(|e| anyhow!(e))?;
+                (
+                    v.width,
+                    doc_h,
+                    scale,
+                    page.screenshot(
+                        screenshot_params()
+                            .clip(clip)
+                            .capture_beyond_viewport(true)
+                            .build(),
+                    )
                     .await?,
-            ),
+                )
+            }
             CaptureMode::Element { selector, padding } => {
                 let value = self.eval(page, element_bounds_js(selector)).await?;
                 let bounds: ElementBounds = serde_json::from_value(value)
@@ -937,6 +1022,12 @@ impl Session {
             }
         };
 
+        if let Some(p) = probe {
+            p.mark("screenshot");
+            let after = self.eval(page, p.script(false)?).await?;
+            p.validate(after)?;
+            p.mark("recheck");
+        }
         let bytes = data.len() as u64;
         Ok(CapturedImage {
             shot: Shot {
@@ -1004,7 +1095,17 @@ impl Session {
             standby.worker.abort();
             let _ = standby.worker.await;
         }
-        let mut browser = Arc::try_unwrap(self.browser).expect("standby worker stopped");
+        let browser = self.browser;
+        // A cancelled check can still be disposing its context.
+        for _ in 0..100 {
+            if Arc::strong_count(&browser) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let Ok(mut browser) = Arc::try_unwrap(browser) else {
+            return;
+        };
         let _ = tokio::time::timeout(Duration::from_secs(3), browser.close()).await;
         if tokio::time::timeout(Duration::from_secs(3), browser.wait())
             .await
@@ -1124,6 +1225,7 @@ const SETTLE_JS: &str = r#"(async () => {
   else await frames();
   if (document.fonts) await document.fonts.ready;
   const near = img => {
+    if (WHOLE_DOCUMENT) return true;
     const r = img.getBoundingClientRect();
     return r.top < innerHeight * 1.5 && r.bottom > -innerHeight * 0.5;
   };
@@ -1264,7 +1366,7 @@ fn element_bounds_js(selector: &str) -> String {
 /// Build the in-page script for one interaction step. Each script polls for its
 /// target inside the remaining budget and throws a step-indexed error, which
 /// `eval` surfaces instead of a generic timeout.
-fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64) -> String {
+fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64, check: bool) -> String {
     let label = format!("step {} ({})", index + 1, step.kind());
     let label = serde_json::to_string(&label).expect("step label is serializable");
     let prelude = format!(
@@ -1308,6 +1410,10 @@ fn interaction_js(step: &InteractionStep, index: usize, budget_ms: u64) -> Strin
   }}
   element.scrollIntoView({{ block: "center", inline: "center" }});
   await frames();
+  if ({check} && (!element.matches('summary,[aria-expanded],[aria-haspopup],[popovertarget]') ||
+      element.closest('a[href]') || (element.form && ['submit','reset','image'].includes(element.type)))) {{
+    throw new Error('unsafe_open_target');
+  }}
   element.click();
 }})()"##
             )
@@ -1840,6 +1946,7 @@ mod tests {
             },
             1,
             2500,
+            false,
         );
         assert!(click.contains(r#"const label = "step 2 (click)""#));
         assert!(click.contains("Date.now() + 2500"));
@@ -1853,6 +1960,7 @@ mod tests {
             },
             0,
             1000,
+            false,
         );
         assert!(fill.contains(r#"const label = "step 1 (fill)""#));
         assert!(fill.contains("getOwnPropertyDescriptor"));
@@ -1864,6 +1972,7 @@ mod tests {
             },
             2,
             1000,
+            false,
         );
         assert!(hover.contains(r#"const label = "step 3 (hover)""#));
         assert!(hover.contains("rect.left + rect.width / 2"));
@@ -1874,6 +1983,7 @@ mod tests {
             },
             4,
             1000,
+            false,
         );
         assert!(wait.contains(r#"const label = "step 5 (wait_for)""#));
         assert!(wait.contains("target never appeared"));
@@ -2537,21 +2647,36 @@ mod tests {
 
     #[tokio::test]
     async fn browser_session_contract() -> Result<()> {
-        let temp = std::env::temp_dir().join(format!("iris-session-{}", std::process::id()));
-        tokio::fs::create_dir_all(&temp).await?;
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/session.html")
-            .canonicalize()?;
-        let url = url::Url::from_file_path(&fixture)
-            .map_err(|_| anyhow!("fixture path is not a file URL"))?;
+        // Use the same HTTP origin across launches. Storage for file: URLs
+        // is browser-specific and need not persist across restarts.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/session.html", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            const HTML: &str = include_str!("../tests/fixtures/session.html");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{HTML}",
+                HTML.len()
+            );
+            while let Ok((mut stream, _)) = listener.accept().await {
+                // Chrome may open a speculative connection before the request.
+                let response = response.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0; 4096];
+                    if let Ok(1..) = stream.read(&mut buf).await {
+                        let _ = stream.write_all(response.as_bytes()).await;
+                    }
+                });
+            }
+        });
         let viewport = Viewport {
             width: 480,
             height: 360,
             scale: 1.0,
             mobile: false,
         };
-        let profile = temp.join("profile");
-        tokio::fs::create_dir_all(&profile).await?;
+        let temp = tempfile::tempdir()?;
+        let profile = temp.path().to_path_buf();
 
         // First visit in the named profile stores the flag but renders no
         // #returning element yet.
@@ -2559,7 +2684,7 @@ mod tests {
         let seen = first
             .capture(
                 url.as_str(),
-                &element_opts(viewport, "#always", 0, Format::Png),
+                &element_opts(viewport, "#always[data-stored]", 0, Format::Png),
             )
             .await?;
         assert_eq!((seen.shot.width, seen.shot.height), (200, 40));
@@ -2590,7 +2715,7 @@ mod tests {
         assert!(format!("{missing:#}").contains("selector never appeared: #returning"));
         fresh.close().await;
 
-        tokio::fs::remove_dir_all(temp).await?;
+        server.abort();
         Ok(())
     }
 

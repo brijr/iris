@@ -1,6 +1,8 @@
 mod agent;
 mod capture;
+mod check;
 mod diff;
+mod engine;
 mod mcp;
 #[cfg(unix)]
 mod warm;
@@ -32,6 +34,7 @@ Examples:
   iris --full --dark tailwindcss.com    full page, dark color scheme
   iris --selector '#hero' --padding 24 app.dev
   iris --responsive app.dev -o home.png
+  iris check localhost:3000 --responsive --json
   iris diff before.png after.png -o changes.png
   iris init codex                       configure the current project
   iris doctor --agent codex             verify Chrome and MCP
@@ -48,6 +51,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Verify layout constraints and compare optional visual references
+    Check(Box<check::Args>),
     /// Compare two screenshots (exit 0 within tolerance, 1 changed, 2 error)
     Diff(diff::Diff),
     /// Check Chrome, an actual MCP capture and optional project configuration
@@ -234,6 +239,7 @@ async fn main() -> Result<std::process::ExitCode> {
     use std::process::ExitCode;
     let cli = Cli::parse();
     match cli.command {
+        Some(Command::Check(args)) => return Ok(check::cli(*args).await),
         Some(Command::Diff(args)) => return Ok(diff::run(args)),
         Some(Command::Doctor(args)) => {
             return agent::doctor(args)

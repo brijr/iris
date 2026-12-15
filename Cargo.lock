@@ -928,7 +928,7 @@ checksum = "6a756c3fac73139e83f14c2d742155dd2b78d3ee56597b419a0579b7bdd6dd78"
 
 [[package]]
 name = "iris-screenshot"
-version = "0.5.0"
+version = "0.6.0-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -940,6 +940,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "toml_edit",

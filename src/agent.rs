@@ -38,6 +38,9 @@ pub struct Init {
     /// Existing project root
     #[arg(long, default_value = ".")]
     dir: PathBuf,
+    /// Also install optional project instructions for verifying UI edits
+    #[arg(long)]
+    instructions: bool,
     /// Print only the proposed Iris entry without writing anything
     #[arg(long)]
     dry_run: bool,
@@ -151,9 +154,57 @@ fn read_config(root: &Path, agent: Agent) -> Result<(PathBuf, Option<String>)> {
     Ok((path, input))
 }
 
+const GUIDE: &str = include_str!("../examples/agent-guide.md");
+
+fn guide(args: &Init) -> Result<(PathBuf, Option<String>)> {
+    let file = match args.agent {
+        Agent::Codex => "AGENTS.md",
+        Agent::Claude => "CLAUDE.md",
+        Agent::Cursor => ".cursor/rules/iris.mdc",
+    };
+    let path = args.dir.join(file);
+    let cursor = matches!(args.agent, Agent::Cursor);
+    if cursor {
+        ensure!(
+            !args.dir.join(".cursor").is_symlink() && !args.dir.join(".cursor/rules").is_symlink(),
+            "refusing symlinked rules directory"
+        );
+    }
+    ensure!(!path.is_symlink(), "refusing symlinked instructions");
+    let old = if path.try_exists()? {
+        ensure!(path.is_file(), "expected regular instructions");
+        Some(fs::read_to_string(&path)?)
+    } else {
+        None
+    };
+    if old
+        .as_deref()
+        .is_some_and(|text| text.contains(GUIDE.trim()))
+    {
+        return Ok((path, None));
+    }
+    ensure!(
+        old.as_ref()
+            .is_none_or(|text| !cursor && !text.contains("<!-- iris:check")),
+        "existing Iris instructions differ, review them manually"
+    );
+    let mut text = old.unwrap_or_default();
+    if cursor {
+        text.push_str(
+            "---\ndescription: Verify web UI changes with Iris\nalwaysApply: true\n---\n",
+        );
+    }
+    if !text.is_empty() {
+        text.push_str("\n\n");
+    }
+    text.push_str(GUIDE);
+    Ok((path, Some(text)))
+}
+
 fn configure(args: &Init) -> Result<Value> {
     let (path, original) = read_config(&args.dir, args.agent)?;
     let next = edited(args.agent, original.as_deref())?;
+    let guide_plan = args.instructions.then(|| guide(args)).transpose()?;
     let action = match (args.dry_run, next) {
         (_, None) => "unchanged",
         (true, Some(_)) => "would add",
@@ -178,7 +229,36 @@ fn configure(args: &Init) -> Result<Value> {
             "added"
         }
     };
-    Ok(json!({"status":"ok", "action":action, "path":path, "server":"iris", "entry":json_entry()}))
+    let mut report =
+        json!({"status":"ok", "action":action, "path":path, "server":"iris", "entry":json_entry()});
+    if let Some((file, update)) = guide_plan {
+        let action = match update {
+            None => "unchanged",
+            Some(_) if args.dry_run => "would add",
+            Some(text) => {
+                let parent = file.parent().unwrap();
+                fs::create_dir_all(parent)?;
+                let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+                tmp.write_all(text.as_bytes())?;
+                tmp.as_file().sync_all()?;
+                if file.try_exists()? {
+                    let perms = fs::metadata(&file)?.permissions();
+                    ensure!(!perms.readonly(), "instructions are read-only");
+                    tmp.as_file().set_permissions(perms)?;
+                    ensure!(
+                        guide(args)?.1.as_ref() == Some(&text),
+                        "instructions changed during setup"
+                    );
+                    tmp.persist(&file)?;
+                } else {
+                    tmp.persist_noclobber(&file)?;
+                }
+                "added"
+            }
+        };
+        report["instructions"] = json!({"action":action,"path":file});
+    }
+    Ok(report)
 }
 
 pub fn init(args: Init) -> Result<bool> {
@@ -199,6 +279,16 @@ pub fn init(args: Init) -> Result<bool> {
             report["action"].as_str().unwrap(),
             args.dir.join(args.agent.path()).display()
         );
+        if args.instructions {
+            println!(
+                "{} verification instructions in {}",
+                report["instructions"]["action"].as_str().unwrap(),
+                report["instructions"]["path"].as_str().unwrap()
+            );
+            if args.dry_run {
+                println!("{GUIDE}");
+            }
+        }
         if args.dry_run {
             if matches!(args.agent, Agent::Codex) {
                 print!("{TOML_ENTRY}");
@@ -250,6 +340,25 @@ async fn smoke(chrome: &Path) -> Result<()> {
         let request =
             CallToolRequestParams::new("capture").with_arguments(args.as_object().unwrap().clone());
         let response = client.call_tool(request).await?;
+        ensure!(
+            tools.iter().any(|t| t.name == "check"),
+            "check tool missing"
+        );
+        let args = json!({"url":url.as_str(),"size":"320x240","inside":["div"]});
+        let check = client
+            .call_tool(
+                CallToolRequestParams::new("check")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await?;
+        ensure!(
+            check.is_error != Some(true)
+                && check
+                    .structured_content
+                    .as_ref()
+                    .is_some_and(|r| r["exit"] == 0 && r["constraints"] == "pass"),
+            "MCP check failed"
+        );
         client.close().await?;
         ensure!(
             response.is_error != Some(true),

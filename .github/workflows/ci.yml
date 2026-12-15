@@ -7,17 +7,40 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Install the pinned Chrome for Testing build
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip -o chrome.zip
+          echo '90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423  chrome.zip' | sha256sum -c -
+          sudo unzip -q chrome.zip -d /opt/iris-ci
+          # Ubuntu's packaged Chrome profile only covers the system install.
+          # Allow the sandbox to use user namespaces for this root-owned binary.
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile iris-chrome /opt/iris-ci/chrome-linux64/chrome flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          chrome=/opt/iris-ci/chrome-linux64/chrome
+          "$chrome" --version
+          timeout 30s "$chrome" --headless --user-data-dir="$RUNNER_TEMP/smoke" --dump-dom about:blank | grep '<html>'
+          echo "CHROME=$chrome" >> "$GITHUB_ENV"
       - run: cargo fmt --check
-      - run: cargo clippy -- -D warnings
-      - run: cargo test
-      - run: cargo build
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked
+      - name: Record advisory layout checks for the fixture suite
+        continue-on-error: true
+        run: python3 evaluation/tasks.py --verify --binary target/debug/iris --out "$RUNNER_TEMP/iris-eval"
 
   audit:
     runs-on: ubuntu-latest
