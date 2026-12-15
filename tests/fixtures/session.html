@@ -39,6 +39,9 @@
         document.getElementById("host").appendChild(back);
       } else {
         window.localStorage.setItem("iris_seen", "1");
+        if (window.localStorage.getItem("iris_seen") === "1") {
+          document.getElementById("always").dataset.stored = "true";
+        }
       }
     </script>
   </body>

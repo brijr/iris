@@ -2647,21 +2647,36 @@ mod tests {
 
     #[tokio::test]
     async fn browser_session_contract() -> Result<()> {
-        let temp = std::env::temp_dir().join(format!("iris-session-{}", std::process::id()));
-        tokio::fs::create_dir_all(&temp).await?;
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/session.html")
-            .canonicalize()?;
-        let url = url::Url::from_file_path(&fixture)
-            .map_err(|_| anyhow!("fixture path is not a file URL"))?;
+        // Use the same HTTP origin across launches. Storage for file: URLs
+        // is browser-specific and need not persist across restarts.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/session.html", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            const HTML: &str = include_str!("../tests/fixtures/session.html");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{HTML}",
+                HTML.len()
+            );
+            while let Ok((mut stream, _)) = listener.accept().await {
+                // Chrome may open a speculative connection before the request.
+                let response = response.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0; 4096];
+                    if let Ok(1..) = stream.read(&mut buf).await {
+                        let _ = stream.write_all(response.as_bytes()).await;
+                    }
+                });
+            }
+        });
         let viewport = Viewport {
             width: 480,
             height: 360,
             scale: 1.0,
             mobile: false,
         };
-        let profile = temp.join("profile");
-        tokio::fs::create_dir_all(&profile).await?;
+        let temp = tempfile::tempdir()?;
+        let profile = temp.path().to_path_buf();
 
         // First visit in the named profile stores the flag but renders no
         // #returning element yet.
@@ -2669,7 +2684,7 @@ mod tests {
         let seen = first
             .capture(
                 url.as_str(),
-                &element_opts(viewport, "#always", 0, Format::Png),
+                &element_opts(viewport, "#always[data-stored]", 0, Format::Png),
             )
             .await?;
         assert_eq!((seen.shot.width, seen.shot.height), (200, 40));
@@ -2700,7 +2715,7 @@ mod tests {
         assert!(format!("{missing:#}").contains("selector never appeared: #returning"));
         fresh.close().await;
 
-        tokio::fs::remove_dir_all(temp).await?;
+        server.abort();
         Ok(())
     }
 
