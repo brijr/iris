@@ -1,9 +1,9 @@
 # Check a web interface
 
-Install the [beta binary](https://github.com/brijr/iris/releases/tag/v0.6.0-beta.1) for your platform or use Cargo. Run `iris --version` to confirm your shell finds the beta.
+Install the [beta binary](https://github.com/brijr/iris/releases/tag/v0.6.0-beta.1) for your platform or build from the GitHub tag with Cargo. Run `iris --version` to confirm your shell finds the beta.
 
 ```sh
-cargo install iris-screenshot --version '=0.6.0-beta.1' --locked
+cargo install --git https://github.com/brijr/iris --tag v0.6.0-beta.1 --locked iris-screenshot
 ```
 
 ## A bug you can reproduce

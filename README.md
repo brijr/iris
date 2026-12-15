@@ -23,10 +23,10 @@ iris app.dev \
 
 ## Check a layout
 
-The [**0.6 beta**](https://github.com/brijr/iris/releases/tag/v0.6.0-beta.1) adds layout checks to the CLI and MCP. The [stable install](#install) includes screenshots and offline diffs. To try the beta, install it explicitly.
+The **0.6 beta** adds layout checks to the CLI and MCP. [Download a beta binary](https://github.com/brijr/iris/releases/tag/v0.6.0-beta.1) or build from the GitHub tag with Cargo. The [stable install](#install) includes screenshots and offline diffs.
 
 ```sh
-cargo install iris-screenshot --version '=0.6.0-beta.1' --locked
+cargo install --git https://github.com/brijr/iris --tag v0.6.0-beta.1 --locked iris-screenshot
 iris check --demo
 ```
 
